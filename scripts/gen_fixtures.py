@@ -453,6 +453,17 @@ def build(machine, wide, characteristics, subsystem, layout, image_base=None, bo
     return out
 
 
+def header_imports(image):
+    """Moves a 64-bit image's import table into its headers, below SizeOfHeaders."""
+    rva = 0x300
+    section = Section(b"", 0, rva, rva)
+    directory = imports(section, True, [(b"KERNEL32.dll", [b"ExitProcess"])])
+    out = bytearray(image)
+    out[rva : rva + len(section.data)] = section.data
+    struct.pack_into("<2I", out, E_LFANEW + 24 + 112 + 8 * DIR_IMPORT, *directory)
+    return bytes(out)
+
+
 def bound_layout(wide):
     kernel32 = [(b"KERNEL32.dll", [b"ExitProcess"]), (b"USER32.dll", [b"MessageBoxW"])]
     return [(b".text", CODE, code), (b".rdata", DATA, lambda s: {DIR_IMPORT: imports(s, wide, kernel32)})]
@@ -540,6 +551,7 @@ def fixtures():
         "huge_export_count.dll": build(AMD64, True, 0x2022, GUI, huge_export_count),
         "sample32.exe": build(I386, False, 0x0102, CUI, exe),
         "driver.sys": build(AMD64, True, 0x0022, NATIVE, driver),
+        "header_imports.exe": header_imports(build(AMD64, True, 0x0022, CUI, [(b".text", CODE, code)])),
         "load_config64.dll": build(AMD64, True, 0x2022, GUI, load_config_layout(True, every_dynamic_relocation(True))),
         "load_config32.dll": build(I386, False, 0x2102, GUI, load_config_layout(False, every_dynamic_relocation(False))),
         "bound_imports.dll": build(
