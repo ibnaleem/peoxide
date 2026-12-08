@@ -38,9 +38,12 @@ macro_rules! py_class {
     };
 }
 
+mod data;
 mod directories;
+mod exception;
 mod flags;
 mod headers;
+mod load_config;
 mod pe;
 mod resource;
 mod section;
