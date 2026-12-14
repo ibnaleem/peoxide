@@ -386,6 +386,7 @@ DEBUG_ENTRY_FIELDS = {
         "PdbFileName",
     ],
     "CvInfoPdb20": ["CvHeaderSignature", "CvHeaderOffset", "Signature", "Age", "PdbFileName"],
+    "ImageDebugMisc": ["DataType", "Length", "Unicode", "Reserved1", "Reserved2", "Data"],
     "ExDllCharacteristics": ["ExDllCharacteristics", "IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT"],
 }
 
@@ -408,6 +409,12 @@ def test_debug_directory(pair):
 def test_corpus_has_codeview_records():
     kinds = {kind for p in CORPUS for _, kind, _ in debug_entries(peoxide.PE(str(p)))}
     assert "CvInfoPdb70" in kinds
+
+
+def test_corpus_has_misc_debug_records():
+    # SysWOW64's mfc40u.dll has one where present; debug_misc32.exe covers the edge cases.
+    kinds = {kind for p in CORPUS for _, kind, _ in debug_entries(peoxide.PE(str(p)))}
+    assert "ImageDebugMisc" in kinds
 
 
 RICH_FIELDS = ["checksum", "values", "key", "raw_data", "clear_data"]
