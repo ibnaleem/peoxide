@@ -1,7 +1,7 @@
 //! The debug directory, following pefile's `parse_debug_directory`.
 //!
-//! CodeView (PDB 7.0 and 2.0) and extended DLL-characteristics entries are decoded. Other
-//! entry types, including the rare IMAGE_DEBUG_TYPE_MISC, carry `entry: None`.
+//! CodeView (PDB 7.0 and 2.0), IMAGE_DEBUG_TYPE_MISC and extended DLL-characteristics entries
+//! are decoded. Other entry types carry `entry: None`.
 
 use crate::Pe;
 use crate::budget::ByteBudget;
@@ -9,9 +9,11 @@ use crate::budget::ByteBudget;
 const DEBUG_DIRECTORY: usize = 6;
 const DIRECTORY_ENTRY_SIZE: usize = 28;
 const TYPE_CODEVIEW: u32 = 2;
+const TYPE_MISC: u32 = 4;
 const TYPE_EX_DLLCHARACTERISTICS: u32 = 20;
 const PDB70_FIXED_SIZE: usize = 24;
 const PDB20_FIXED_SIZE: usize = 16;
+const MISC_FIXED_SIZE: usize = 12;
 
 pub struct DebugDirectory {
     pub characteristics: u32,
@@ -46,6 +48,18 @@ pub enum DebugEntry {
         signature: u32,
         age: u32,
         pdb_file_name: Option<Vec<u8>>,
+    },
+    /// An IMAGE_DEBUG_MISC record.
+    Misc {
+        data_type: u32,
+        /// The record's own length field. pefile sizes `data` from SizeOfData, not from this.
+        length: u32,
+        unicode: u8,
+        reserved1: u8,
+        reserved2: u16,
+        /// The raw bytes after the fixed fields, undecoded whatever `unicode` says, as pefile
+        /// keeps them.
+        data: Option<Vec<u8>>,
     },
     ExDllCharacteristics(u32),
 }
@@ -124,6 +138,18 @@ fn decode_entry(
                 pdb_file_name,
             })
         }
+        // pefile decodes only records whose Unicode byte is 0 or 1.
+        TYPE_MISC if record.len() >= MISC_FIXED_SIZE && record[8] <= 1 => {
+            let data = split_name(record, MISC_FIXED_SIZE, declared_size, budget)?;
+            Some(DebugEntry::Misc {
+                data_type: u32_at(record, 0),
+                length: u32_at(record, 4),
+                unicode: record[8],
+                reserved1: record[9],
+                reserved2: u16_at(record, 10),
+                data,
+            })
+        }
         TYPE_EX_DLLCHARACTERISTICS if record.len() >= 4 => {
             Some(DebugEntry::ExDllCharacteristics(u32_at(record, 0)))
         }
@@ -147,7 +173,7 @@ impl Pe {
         }
         let count = directory.size as usize / DIRECTORY_ENTRY_SIZE;
         let base = directory.virtual_address as i64;
-        // Entries may all point at one record, so the copied PDB names are capped at the file
+        // Entries may all point at one record, so the copied names and data are capped at the file
         // size; a real file's records are disjoint and stay under it. pefile has no cap.
         let name_budget = ByteBudget::new(data.len());
         (0..count)
@@ -193,6 +219,117 @@ mod tests {
             }) => name.len(),
             _ => 0,
         }
+    }
+
+    fn misc_record(length: u32, unicode: u8, data: &[u8]) -> Vec<u8> {
+        let mut record = [1u32.to_le_bytes(), length.to_le_bytes()].concat();
+        record.extend([unicode, 0xAA, 0xCD, 0xAB]);
+        record.extend_from_slice(data);
+        record
+    }
+
+    fn decode_misc(record: &[u8], declared_size: usize) -> Option<DebugEntry> {
+        decode_entry(record, TYPE_MISC, declared_size, &ByteBudget::new(1 << 20))
+    }
+
+    fn misc_data(entry: Option<DebugEntry>) -> Option<Option<Vec<u8>>> {
+        match entry? {
+            DebugEntry::Misc { data, .. } => Some(data),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn decodes_an_ascii_misc_record() {
+        let record = misc_record(20, 0, b"app.exe\0");
+
+        let Some(DebugEntry::Misc {
+            data_type,
+            length,
+            unicode,
+            reserved1,
+            reserved2,
+            data,
+        }) = decode_misc(&record, record.len())
+        else {
+            panic!("no MISC entry");
+        };
+
+        assert_eq!((data_type, length, unicode), (1, 20, 0));
+        assert_eq!((reserved1, reserved2), (0xAA, 0xABCD));
+        assert_eq!(data.as_deref(), Some(&b"app.exe\0"[..]));
+    }
+
+    #[test]
+    fn keeps_unicode_misc_data_as_raw_bytes() {
+        let name: Vec<u8> = "app.exe\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let record = misc_record(28, 1, &name);
+
+        assert_eq!(
+            misc_data(decode_misc(&record, record.len())),
+            Some(Some(name))
+        );
+    }
+
+    #[test]
+    fn sizes_misc_data_from_size_of_data_not_length() {
+        let record = misc_record(u32::MAX, 0, b"app.exe\0");
+
+        assert_eq!(
+            misc_data(decode_misc(&record, record.len())),
+            Some(Some(b"app.exe\0".to_vec()))
+        );
+    }
+
+    #[test]
+    fn a_misc_header_without_data_has_no_data() {
+        let record = misc_record(12, 0, b"");
+
+        assert_eq!(misc_data(decode_misc(&record, record.len())), Some(None));
+    }
+
+    #[test]
+    fn rejects_short_truncated_and_non_boolean_misc_records() {
+        let record = misc_record(20, 0, b"app.exe\0");
+
+        assert!(decode_misc(&record[..8], 8).is_none());
+        assert!(decode_misc(&record, record.len() + 1).is_none());
+        assert!(decode_misc(&misc_record(20, 2, b"app.exe\0"), record.len()).is_none());
+    }
+
+    #[test]
+    fn shared_misc_records_copy_no_more_than_the_file() {
+        // 300 entries share one 4,096-byte MISC record: about 1.2 MB of data if all kept.
+        let data = include_bytes!("../../tests/fixtures/crafted/shared_misc.dll");
+        let debug = crate::parse(data).unwrap().debug;
+
+        assert_eq!(debug.len(), 300);
+        assert!(
+            debug
+                .iter()
+                .all(|d| matches!(d.entry, Some(DebugEntry::Misc { .. })))
+        );
+        let copied: usize = debug
+            .iter()
+            .map(|d| match &d.entry {
+                Some(DebugEntry::Misc {
+                    data: Some(data), ..
+                }) => data.len(),
+                _ => 0,
+            })
+            .sum();
+        assert!(matches!(
+            &debug[0].entry,
+            Some(DebugEntry::Misc { data: Some(first), .. }) if first.len() == 4096 - MISC_FIXED_SIZE
+        ));
+        assert!(
+            copied <= data.len(),
+            "{copied} data bytes from a {}-byte file",
+            data.len()
+        );
     }
 
     #[test]
