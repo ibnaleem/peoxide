@@ -1,6 +1,9 @@
 """Generate peoxide-py/src/constants.rs from pefile's module-level lookup tables.
 
-Usage: python scripts/gen_constants.py   (then run cargo fmt)
+Usage: python scripts/gen_constants.py
+
+lib.rs declares the module `#[rustfmt::skip]`, so the output stays as written here and
+tests/test_constants.py can compare it with this script's output.
 """
 
 from pathlib import Path
