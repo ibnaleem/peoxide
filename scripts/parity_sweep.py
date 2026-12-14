@@ -33,6 +33,7 @@ DIRECTORIES = [
 ]
 DEBUG_FIELDS = ["Characteristics", "TimeDateStamp", "Type", "SizeOfData", "PointerToRawData"]
 CODEVIEW_FIELDS = ["Signature_String", "Age", "PdbFileName", "CvHeaderSignature", "Signature"]
+MISC_FIELDS = ["DataType", "Length", "Unicode", "Reserved1", "Reserved2", "Data"]
 TLS_FIELDS = [entry.split(",")[1] for entry in pefile.PE.__IMAGE_TLS_DIRECTORY_format__[1]]
 
 
@@ -159,10 +160,9 @@ def details(pe, rvas, offsets, reference):
         "debug": [
             (
                 [getattr(d.struct, f) for f in DEBUG_FIELDS],
-                [getattr(d.entry, f, None) for f in CODEVIEW_FIELDS] if d.entry else None,
+                [getattr(d.entry, f, None) for f in CODEVIEW_FIELDS + MISC_FIELDS] if d.entry else None,
             )
             for d in getattr(pe, "DIRECTORY_ENTRY_DEBUG", [])
-            if d.struct.Type != 4
         ],
         "relocations": relocation_blocks(getattr(pe, "DIRECTORY_ENTRY_BASERELOC", [])),
         "load config": load_config(pe),
