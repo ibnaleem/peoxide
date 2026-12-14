@@ -352,8 +352,18 @@ def test_corpus_has_delay_imports():
     assert any(peoxide.PE(str(p)).DIRECTORY_ENTRY_DELAY_IMPORT for p in CORPUS)
 
 
-@pytest.mark.parametrize("name", ["shared_thunks.dll", "shared_delay_thunks.dll"])
-def test_import_symbol_cap_matches_pefile(name):
+CRAFTED_THUNKS = [
+    "shared_thunks.dll",
+    "shared_delay_thunks.dll",
+    "repeated_thunks.dll",
+    "spread_thunks.dll",
+    "overlapping_thunks.dll",
+    "invalid_ordinals.dll",
+]
+
+
+@pytest.mark.parametrize("name", CRAFTED_THUNKS)
+def test_crafted_thunk_tables_match_pefile(name):
     path = str(Path(__file__).parent / "fixtures" / "crafted" / name)
     ours, theirs = peoxide.PE(path), pefile.PE(path)
     for directory in ("DIRECTORY_ENTRY_IMPORT", "DIRECTORY_ENTRY_DELAY_IMPORT"):
