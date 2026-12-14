@@ -70,6 +70,16 @@ struct CvInfoPdb20 {
     PdbFileName: Option<Py<PyBytes>>,
 }
 
+#[pyclass(frozen, get_all, module = "peoxide")]
+struct ImageDebugMisc {
+    DataType: u32,
+    Length: u32,
+    Unicode: u8,
+    Reserved1: u8,
+    Reserved2: u16,
+    Data: Option<Py<PyBytes>>,
+}
+
 #[pyclass(frozen, dict, get_all, module = "peoxide")]
 struct ExDllCharacteristics {
     ExDllCharacteristics: u32,
@@ -120,6 +130,25 @@ fn debug_entry(py: Python<'_>, entry: &peoxide_core::DebugEntry) -> PyResult<Py<
                 Signature: *signature,
                 Age: *age,
                 PdbFileName: name(pdb_file_name),
+            },
+        )?
+        .into_any(),
+        E::Misc {
+            data_type,
+            length,
+            unicode,
+            reserved1,
+            reserved2,
+            data,
+        } => Py::new(
+            py,
+            ImageDebugMisc {
+                DataType: *data_type,
+                Length: *length,
+                Unicode: *unicode,
+                Reserved1: *reserved1,
+                Reserved2: *reserved2,
+                Data: name(data),
             },
         )?
         .into_any(),
