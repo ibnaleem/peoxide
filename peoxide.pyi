@@ -281,9 +281,18 @@ class _ExDllCharacteristics:
     IMAGE_DLLCHARACTERISTICS_EX_CET_RESERVED_2: bool
 
 @final
+class _ImageDebugMisc:
+    DataType: int
+    Length: int
+    Unicode: int
+    Reserved1: int
+    Reserved2: int
+    Data: bytes | None
+
+@final
 class _DebugData:
     struct: _DebugDirectory
-    entry: _CvInfoPdb70 | _ExDllCharacteristics | None
+    entry: _CvInfoPdb70 | _ImageDebugMisc | _ExDllCharacteristics | None
 
 @final
 class _RichHeader:

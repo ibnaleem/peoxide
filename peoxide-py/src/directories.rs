@@ -71,6 +71,16 @@ struct CvInfoPdb20 {
     PdbFileName: Option<Py<PyBytes>>,
 }
 
+#[pyclass(frozen, get_all, module = "peoxide")]
+struct ImageDebugMisc {
+    DataType: u32,
+    Length: u32,
+    Unicode: u8,
+    Reserved1: u8,
+    Reserved2: u16,
+    Data: Option<Py<PyBytes>>,
+}
+
 #[pyclass(frozen, dict, get_all, module = "peoxide")]
 struct ExDllCharacteristics {
     ExDllCharacteristics: u32,
@@ -78,7 +88,7 @@ struct ExDllCharacteristics {
 
 fn debug_entry(py: Python<'_>, entry: &peoxide_core::DebugEntry) -> PyResult<Py<PyAny>> {
     use peoxide_core::DebugEntry as E;
-    let name = |n: &Option<Vec<u8>>| n.as_deref().map(|n| bytes(py, n));
+    let trailing = |n: &Option<Vec<u8>>| n.as_deref().map(|n| bytes(py, n));
     Ok(match entry {
         E::Pdb70 {
             cv_signature,
@@ -103,7 +113,7 @@ fn debug_entry(py: Python<'_>, entry: &peoxide_core::DebugEntry) -> PyResult<Py<
                 Signature_Data6_value: guid_data6.iter().fold(0, |v, &b| (v << 8) | b as u64),
                 Signature_String: entry.pdb70_signature_string().unwrap_or_default(),
                 Age: *age,
-                PdbFileName: name(pdb_file_name),
+                PdbFileName: trailing(pdb_file_name),
             },
         )?
         .into_any(),
@@ -120,7 +130,26 @@ fn debug_entry(py: Python<'_>, entry: &peoxide_core::DebugEntry) -> PyResult<Py<
                 CvHeaderOffset: *cv_header_offset,
                 Signature: *signature,
                 Age: *age,
-                PdbFileName: name(pdb_file_name),
+                PdbFileName: trailing(pdb_file_name),
+            },
+        )?
+        .into_any(),
+        E::Misc {
+            data_type,
+            length,
+            unicode,
+            reserved1,
+            reserved2,
+            data,
+        } => Py::new(
+            py,
+            ImageDebugMisc {
+                DataType: *data_type,
+                Length: *length,
+                Unicode: *unicode,
+                Reserved1: *reserved1,
+                Reserved2: *reserved2,
+                Data: trailing(data),
             },
         )?
         .into_any(),

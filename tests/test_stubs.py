@@ -23,6 +23,7 @@ SAMPLES = [
     # Every kind of dynamic relocation.
     FIXTURES / "load_config64.dll",
     FIXTURES / "bound_imports.dll",
+    FIXTURES / "debug_misc32.exe",
 ]
 
 
