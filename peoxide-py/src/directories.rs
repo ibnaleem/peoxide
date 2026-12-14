@@ -5,7 +5,8 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyList};
 
-use crate::flags::{EX_DLL_CHARACTERISTICS_FLAGS, with_flags};
+use crate::constants::EX_DLL_CHARACTERISTICS_FLAGS;
+use crate::flags::with_flags;
 use crate::{bytes, list};
 
 py_class!(ImportData from peoxide_core::ImportSymbol as (py, c) {
