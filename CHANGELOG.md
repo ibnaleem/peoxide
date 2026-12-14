@@ -17,12 +17,13 @@ peoxide has not been released yet. Everything below is on `main`.
 - Exports: `DIRECTORY_ENTRY_EXPORT`, rebuilt from the raw export tables so ordinals and ordinal-only exports are kept.
 - Hashes: `get_imphash()` and `get_exphash()`, MD5 by default with an `algorithm=` argument.
 - Delay imports: `DIRECTORY_ENTRY_DELAY_IMPORT`.
-- Debug: `DIRECTORY_ENTRY_DEBUG` with CodeView and EX DLL characteristics entries.
+- Debug: `DIRECTORY_ENTRY_DEBUG` with CodeView, MISC and EX DLL characteristics entries.
 - Rich header: `RICH_HEADER` and `get_rich_header_hash`.
 - Relocations: `DIRECTORY_ENTRY_BASERELOC`.
 - Resources: `DIRECTORY_ENTRY_RESOURCE`, built on first access.
 - Strings: RT_STRING tables in the resource directory.
 - Version info: RT_VERSION decoded into `VS_VERSIONINFO`, `VS_FIXEDFILEINFO` and `FileInfo`.
+- Constants: pefile's module-level lookup tables, such as `peoxide.MACHINE_TYPE` and `peoxide.SUBLANG`.
 - Input: `PE(data=...)` accepts in-memory bytes.
 - Errors: malformed or truncated input raises `PEFormatError`.
 - CI: clippy and tests on Windows, plus wheel builds for Linux, musllinux, Windows and macOS x86_64.
