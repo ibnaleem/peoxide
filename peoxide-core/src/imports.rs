@@ -2,9 +2,8 @@
 //! `parse_import_directory`, `parse_delay_import_directory`, `get_import_table` and
 //! `parse_imports`. goblin parses imports too, but it reads every table in full and skips
 //! delay imports, so peoxide does not use it.
-//!
-//! Not ported: pefile's repeated-address and address-spread heuristics for bogus thunk
-//! tables. Clean binaries never reach them.
+
+use std::collections::HashSet;
 
 use crate::{ImportDll, ImportSymbol, Pe};
 
@@ -74,6 +73,56 @@ fn is_valid_dos_filename(name: &[u8]) -> bool {
 fn is_valid_function_name(name: &[u8]) -> bool {
     name.iter()
         .all(|b| b.is_ascii_alphanumeric() || FUNCTION_NAME_EXTRA.contains(b))
+}
+
+/// pefile's `get_import_table` drops a table whose hint/name RVAs repeat this often.
+const MAX_REPEATED_ADDRESSES: u32 = 15;
+/// ...or span more than this, since one module's names lie close together.
+const MAX_ADDRESS_SPREAD: u64 = 128 << 20;
+const ADDR_4GB: u64 = 1 << 32;
+
+/// The lowest and highest RVA seen, pefile's `AddressSet.min` and `max`.
+#[derive(Default)]
+struct Spread(Option<(u64, u64)>);
+
+impl Spread {
+    fn add(&mut self, value: u64) {
+        let (low, high) = self.0.unwrap_or((value, value));
+        self.0 = Some((low.min(value), high.max(value)));
+    }
+
+    fn diff(&self) -> u64 {
+        self.0.map_or(0, |(low, high)| high - low)
+    }
+}
+
+/// The hint/name RVAs one thunk table has listed. pefile keeps those below and above 4 GiB
+/// in two sets, so each half has its own spread.
+#[derive(Default)]
+struct HintNameRvas {
+    seen: HashSet<u64>,
+    repeated: u32,
+    below_4gb: Spread,
+    above_4gb: Spread,
+}
+
+impl HintNameRvas {
+    fn add(&mut self, value: u64) {
+        if !self.seen.insert(value) {
+            self.repeated += 1;
+        }
+        if value >= ADDR_4GB {
+            self.above_4gb.add(value);
+        } else {
+            self.below_4gb.add(value);
+        }
+    }
+
+    fn look_bogus(&self) -> bool {
+        self.repeated >= MAX_REPEATED_ADDRESSES
+            || self.below_4gb.diff() > MAX_ADDRESS_SPREAD
+            || self.above_4gb.diff() > MAX_ADDRESS_SPREAD
+    }
 }
 
 /// What a thunk read can yield: pefile treats a failed read and a bogus ordinal differently.
@@ -147,11 +196,17 @@ impl Pe {
         let size = self.thunk_size();
         let mut entries = Vec::new();
         let mut rva = start;
+        let mut hint_names = HintNameRvas::default();
         while rva != 0 && rva < start.saturating_add(max_length) {
             if *symbols_read > MAX_IMPORT_SYMBOLS {
                 break;
             }
             *symbols_read += 1;
+            // pefile checks before each read, so a table that tips over on its last entry is
+            // kept only when the length bound or the symbol cap ends the walk first.
+            if hint_names.look_bogus() {
+                return ThunkTable::Entries(Vec::new());
+            }
             let Some(raw) = self.uint_at(data, rva, size) else {
                 return ThunkTable::Unreadable;
             };
@@ -163,8 +218,12 @@ impl Pe {
             if (start..=rva).contains(&(value as i64)) {
                 break;
             }
-            if value & self.ordinal_flag() != 0 && value & 0x7FFF_FFFF > MAX_ORDINAL {
-                return ThunkTable::Entries(Vec::new());
+            if value & self.ordinal_flag() != 0 {
+                if value & 0x7FFF_FFFF > MAX_ORDINAL {
+                    return ThunkTable::Entries(Vec::new());
+                }
+            } else if value != 0 {
+                hint_names.add(value);
             }
             if value == 0 {
                 break;
@@ -334,6 +393,87 @@ impl Pe {
 
 #[cfg(test)]
 mod tests {
+    use crate::{ImportDll, parse};
+
+    /// Each DLL's name and its symbols, as names or ordinals.
+    fn listing(dlls: &[ImportDll]) -> Vec<(String, Vec<String>)> {
+        dlls.iter()
+            .map(|dll| {
+                let symbols = dll.imports.iter().map(|symbol| match &symbol.name {
+                    Some(name) => String::from_utf8_lossy(name).into_owned(),
+                    None => format!("#{}", symbol.ordinal.unwrap_or_default()),
+                });
+                (
+                    String::from_utf8_lossy(&dll.dll).into_owned(),
+                    symbols.collect(),
+                )
+            })
+            .collect()
+    }
+
+    /// pefile's listing of `data`, the same for imports and delay imports.
+    fn assert_both_kinds(data: &[u8], expected: &[(&str, &[&str])]) {
+        let pe = parse(data).unwrap();
+        let expected: Vec<(String, Vec<String>)> = expected
+            .iter()
+            .map(|(dll, symbols)| {
+                (
+                    dll.to_string(),
+                    symbols.iter().map(|s| s.to_string()).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(listing(&pe.imports), expected, "imports");
+        assert_eq!(listing(&pe.delay_imports), expected, "delay imports");
+    }
+
+    #[test]
+    fn tables_repeating_one_address_15_times_are_dropped() {
+        let data = include_bytes!("../../tests/fixtures/crafted/repeated_thunks.dll");
+        // repeated.dll has 16 copies of one name, 15 repeats; kept.dll's 15 copies are 14.
+        assert_both_kinds(
+            data,
+            &[("kept.dll", &["Kept"; 15]), ("ntdll.dll", &["RtlFreeHeap"])],
+        );
+    }
+
+    #[test]
+    fn tables_spreading_over_128_mib_are_dropped() {
+        let data = include_bytes!("../../tests/fixtures/crafted/spread_thunks.dll");
+        // spread.dll's two readable names lie 144 MiB apart. fallback.dll's lookup table
+        // spreads above 4 GiB, so the address table is read instead.
+        assert_both_kinds(
+            data,
+            &[("fallback.dll", &["Near"]), ("ntdll.dll", &["RtlFreeHeap"])],
+        );
+    }
+
+    #[test]
+    fn a_thunk_pointing_into_its_own_table_ends_it() {
+        let data = include_bytes!("../../tests/fixtures/crafted/overlapping_thunks.dll");
+        assert_both_kinds(
+            data,
+            &[
+                ("overlap.dll", &["Before"]),
+                ("ntdll.dll", &["RtlFreeHeap"]),
+            ],
+        );
+    }
+
+    #[test]
+    fn ordinals_past_16_bits_drop_the_table() {
+        let data = include_bytes!("../../tests/fixtures/crafted/invalid_ordinals.dll");
+        // Ordinal 0 is skipped, and bit 31 under the 64-bit flag is masked off.
+        assert_both_kinds(
+            data,
+            &[
+                ("fallback.dll", &["#3"]),
+                ("odd.dll", &["#5", "#7"]),
+                ("ntdll.dll", &["RtlFreeHeap"]),
+            ],
+        );
+    }
+
     #[test]
     fn normalize_va_leaves_small_values_below_a_huge_image_base() {
         // ImageBase 0xFFFFFFFFFFFFF000 is negative as an i64.

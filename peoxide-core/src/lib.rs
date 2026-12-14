@@ -467,13 +467,17 @@ mod tests {
 
     #[test]
     fn crafted_fixtures_parse_without_panicking() {
-        let crafted: [&[u8]; 21] = [
+        let crafted: [&[u8]; 25] = [
             include_bytes!("../../tests/fixtures/crafted/load_config_short_size.dll"),
             include_bytes!("../../tests/fixtures/crafted/load_config_odd_size.dll"),
             include_bytes!("../../tests/fixtures/crafted/load_config_long_table.dll"),
             include_bytes!("../../tests/fixtures/crafted/load_config_overlap.dll"),
             include_bytes!("../../tests/fixtures/crafted/shared_thunks.dll"),
             include_bytes!("../../tests/fixtures/crafted/shared_delay_thunks.dll"),
+            include_bytes!("../../tests/fixtures/crafted/repeated_thunks.dll"),
+            include_bytes!("../../tests/fixtures/crafted/spread_thunks.dll"),
+            include_bytes!("../../tests/fixtures/crafted/overlapping_thunks.dll"),
+            include_bytes!("../../tests/fixtures/crafted/invalid_ordinals.dll"),
             include_bytes!("../../tests/fixtures/crafted/huge_count.dll"),
             include_bytes!("../../tests/fixtures/crafted/self_reference.dll"),
             include_bytes!("../../tests/fixtures/crafted/top_image_base.dll"),
