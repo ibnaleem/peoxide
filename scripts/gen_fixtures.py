@@ -682,7 +682,15 @@ def crafted():
     def spread(section):
         (near,) = hint_names(section, [b"Near"])
         high = [1 << 32, (1 << 32) + 0x8000001]
-        return [(b"spread.dll", [near, far_rva]), (b"fallback.dll", high, [near])]
+        # split.dll spans 4 GiB, but each half spreads by 0, and edge.dll spreads by exactly
+        # 128 MiB, so both lookup tables are kept. Each holds an unreadable name, which drops
+        # the DLL; had the table been dropped instead, the address table's Near would show.
+        return [
+            (b"spread.dll", [near, far_rva]),
+            (b"fallback.dll", high, [near]),
+            (b"split.dll", [near, 1 << 32], [near]),
+            (b"edge.dll", [far_rva - 0x8000000, far_rva], [near]),
+        ]
 
     def overlapping(section):
         (name,) = hint_names(section, [b"Before"])

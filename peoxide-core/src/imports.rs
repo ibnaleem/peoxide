@@ -77,7 +77,8 @@ fn is_valid_function_name(name: &[u8]) -> bool {
 
 /// pefile's `get_import_table` drops a table whose hint/name RVAs repeat this often.
 const MAX_REPEATED_ADDRESSES: u32 = 15;
-/// ...or span more than this, since one module's names lie close together.
+/// pefile also drops a table whose hint/name RVAs span more than this, since one module's
+/// names lie close together.
 const MAX_ADDRESS_SPREAD: u64 = 128 << 20;
 const ADDR_4GB: u64 = 1 << 32;
 
@@ -118,7 +119,7 @@ impl HintNameRvas {
         }
     }
 
-    fn look_bogus(&self) -> bool {
+    fn looks_bogus(&self) -> bool {
         self.repeated >= MAX_REPEATED_ADDRESSES
             || self.below_4gb.diff() > MAX_ADDRESS_SPREAD
             || self.above_4gb.diff() > MAX_ADDRESS_SPREAD
@@ -204,7 +205,7 @@ impl Pe {
             *symbols_read += 1;
             // pefile checks before each read, so a table that tips over on its last entry is
             // kept only when the length bound or the symbol cap ends the walk first.
-            if hint_names.look_bogus() {
+            if hint_names.looks_bogus() {
                 return ThunkTable::Entries(Vec::new());
             }
             let Some(raw) = self.uint_at(data, rva, size) else {
@@ -441,7 +442,9 @@ mod tests {
     fn tables_spreading_over_128_mib_are_dropped() {
         let data = include_bytes!("../../tests/fixtures/crafted/spread_thunks.dll");
         // spread.dll's two readable names lie 144 MiB apart. fallback.dll's lookup table
-        // spreads above 4 GiB, so the address table is read instead.
+        // spreads above 4 GiB, so the address table is read instead. split.dll (4 GiB apart,
+        // in different halves) and edge.dll (exactly 128 MiB) keep their lookup tables, whose
+        // unreadable names drop them; falling back would have listed Near.
         assert_both_kinds(
             data,
             &[("fallback.dll", &["Near"]), ("ntdll.dll", &["RtlFreeHeap"])],
