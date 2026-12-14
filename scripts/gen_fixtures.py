@@ -71,16 +71,39 @@ def code(section):
     return {}
 
 
-def imports(section, wide, dlls):
+# A thunk value standing for the RVA of the table that holds it.
+SELF = object()
+
+
+def hint_names(section, names):
+    return [section.put(b"\0\0" + name + b"\0", 2) for name in names]
+
+
+def thunk_table(section, wide, values):
+    """A zero-terminated thunk table holding `values`."""
+    start = section.rva + align(len(section.data), 8)
     thunk = "<Q" if wide else "<I"
-    descriptors = b""
-    for dll, names in dlls:
-        hints = [section.put(b"\0\0" + name + b"\0", 2) for name in names]
-        table = b"".join(struct.pack(thunk, rva) for rva in hints + [0])
-        ilt, iat = section.put(table, 8), section.put(table, 8)
-        descriptors += struct.pack("<5I", ilt, 0, 0, section.put(dll + b"\0", 1), iat)
+    table = b"".join(struct.pack(thunk, start if v is SELF else v) for v in [*values, 0])
+    return section.put(table, 8)
+
+
+def import_descriptor(section, wide, dll, values, iat_values=None):
+    """The lookup table holds `values`, and the address table `iat_values` or a copy."""
+    ilt = thunk_table(section, wide, values)
+    iat = thunk_table(section, wide, values if iat_values is None else iat_values)
+    return struct.pack("<5I", ilt, 0, 0, section.put(dll + b"\0", 1), iat)
+
+
+def import_directory(section, wide, tables):
+    """One descriptor per (dll, values[, iat_values]) in `tables`."""
+    descriptors = b"".join(import_descriptor(section, wide, *table) for table in tables)
     descriptors += bytes(20)
     return section.put(descriptors), len(descriptors)
+
+
+def imports(section, wide, dlls):
+    # A generator, so each DLL's names come just before its tables.
+    return import_directory(section, wide, ((dll, hint_names(section, names)) for dll, names in dlls))
 
 
 def shared_imports(section, dll, names, count):
@@ -96,12 +119,21 @@ def shared_imports(section, dll, names, count):
 def delay_imports(section, dll, names, count=1):
     """`count` 64-bit delay-load descriptors with RVA-based (attributes 1) tables, all
     sharing one pair of thunk tables."""
-    hints = [section.put(b"\0\0" + name + b"\0", 2) for name in names]
-    table = b"".join(struct.pack("<Q", rva) for rva in hints + [0])
-    names_table, iat = section.put(table, 8), section.put(table, 8)
-    name = section.put(dll + b"\0", 1)
-    descriptor = struct.pack("<8I", 1, name, 0, iat, names_table, 0, 0, 0)
+    descriptor = delay_descriptor(section, dll, hint_names(section, names))
     descriptors = descriptor * count + bytes(32)
+    return section.put(descriptors), len(descriptors)
+
+
+def delay_descriptor(section, dll, values, iat_values=None):
+    """A 64-bit, RVA-based (attributes 1) delay-load descriptor, tables as in import_descriptor."""
+    names_table = thunk_table(section, True, values)
+    iat = thunk_table(section, True, values if iat_values is None else iat_values)
+    name = section.put(dll + b"\0", 1)
+    return struct.pack("<8I", 1, name, 0, iat, names_table, 0, 0, 0)
+
+
+def delay_directory(section, tables):
+    descriptors = b"".join(delay_descriptor(section, *table) for table in tables) + bytes(32)
     return section.put(descriptors), len(descriptors)
 
 
@@ -450,7 +482,9 @@ def build(machine, wide, characteristics, subsystem, layout, image_base=None, bo
     if bound:
         directories[DIR_BOUND] = (bound[1], len(bound[0]))
     raw, rva = HEADERS_SIZE, SECTION_ALIGN
-    for name, flags, fill in layout:
+    # A fourth item places the section at that RVA.
+    for name, flags, fill, *at in layout:
+        rva = at[0] if at else rva
         section = Section(name, flags, rva, raw)
         directories.update(fill(section))
         sections.append(section)
@@ -660,6 +694,50 @@ def crafted():
             },
         ),
     ]
+    def thunk_layout(tables, *extra):
+        """`tables(section)` lists (dll, values[, iat_values]) for both the import and the
+        delay-import directory, plus ntdll's RtlFreeHeap, which pefile keeps."""
+
+        def fill(section):
+            listed = [*tables(section), (b"ntdll.dll", hint_names(section, [b"RtlFreeHeap"]))]
+            return {DIR_IMPORT: import_directory(section, True, listed), DIR_DELAY: delay_directory(section, listed)}
+
+        return [(b".text", CODE, code), (b".rdata", DATA, fill), *extra]
+
+    def repeated(section):
+        same, kept = hint_names(section, [b"Same", b"Kept"])
+        return [(b"repeated.dll", [same] * 16), (b"kept.dll", [kept] * 15)]
+
+    far_rva = 0x9000000
+
+    def far_name(section):
+        section.put(b"\0\0Far\0")
+        return {}
+
+    far = (b".far", DATA, far_name, far_rva)
+
+    def spread(section):
+        (near,) = hint_names(section, [b"Near"])
+        high = [1 << 32, (1 << 32) + 0x8000001]
+        # split.dll spans 4 GiB, but each half spreads by 0, and edge.dll spreads by exactly
+        # 128 MiB, so both lookup tables are kept. Each holds an unreadable name, which drops
+        # the DLL; had the table been dropped instead, the address table's Near would show.
+        return [
+            (b"spread.dll", [near, far_rva]),
+            (b"fallback.dll", high, [near]),
+            (b"split.dll", [near, 1 << 32], [near]),
+            (b"edge.dll", [far_rva - 0x8000000, far_rva], [near]),
+        ]
+
+    def overlapping(section):
+        (name,) = hint_names(section, [b"Before"])
+        return [(b"overlap.dll", [name, SELF, name])]
+
+    def ordinals(section):
+        flag = 1 << 63
+        odd = [flag | 5, flag | 0x80000007, flag]
+        return [(b"bad.dll", [flag | 0x10000]), (b"fallback.dll", [flag | 0x10000], [flag | 3]), (b"odd.dll", odd)]
+
     block = relocation_block(TEXT_RVA, [0x10, 0x20])
     long_table = dynamic_relocations(
         True, [(4, block), (0, b""), (0, b""), (6, block, 0x7FFFFFF0)], size=0xFFFFFFF0
@@ -742,6 +820,15 @@ def crafted():
         "shared_thunks.dll": build(AMD64, True, 0x2022, GUI, shared_thunks),
         # Imports stay under the cap, and 16 delay-import descriptors sharing one table cross it.
         "shared_delay_thunks.dll": build(AMD64, True, 0x2022, GUI, shared_delay_thunks),
+        # repeated.dll lists one name 16 times and is dropped; kept.dll's 15 stay.
+        "repeated_thunks.dll": build(AMD64, True, 0x2022, GUI, thunk_layout(repeated)),
+        # spread.dll's names lie 144 MiB apart. fallback.dll's lookup table spreads above
+        # 4 GiB, so pefile reads its address table.
+        "spread_thunks.dll": build(AMD64, True, 0x2022, GUI, thunk_layout(spread, far)),
+        # overlap.dll's second entry is its own table's RVA, which ends the table.
+        "overlapping_thunks.dll": build(AMD64, True, 0x2022, GUI, thunk_layout(overlapping)),
+        # Ordinals past 16 bits drop a table; the flag with bit 31 set, or ordinal 0, does not.
+        "invalid_ordinals.dll": build(AMD64, True, 0x2022, GUI, thunk_layout(ordinals)),
         # 300 debug entries share one CodeView record with a 4,072-byte PDB name.
         "shared_codeview.dll": build(
             AMD64,
