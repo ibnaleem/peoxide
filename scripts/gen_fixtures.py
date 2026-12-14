@@ -29,7 +29,7 @@ AMD64, I386 = 0x8664, 0x14C
 IMAGE_BASE_64, IMAGE_BASE_32 = 0x180000000, 0x400000
 NATIVE, GUI, CUI = 1, 2, 3
 RT_STRING, RT_VERSION = 6, 16
-CODEVIEW = 2
+CODEVIEW, MISC = 2, 4
 
 
 def align(value, to):
@@ -120,11 +120,46 @@ def exports(section, dll, functions, named, base=1, count=None):
     return section.put(directory), len(directory)
 
 
+def debug_entries(section, records):
+    """One debug entry per `(type, record, size)`; a `size` of None is the record's length."""
+    entries = b""
+    for kind, record, size in records:
+        rva = section.put(record)
+        size = len(record) if size is None else size
+        entries += struct.pack("<2I2H4I", 0, 0, 0, 0, kind, size, rva, section.offset(rva))
+    return section.put(entries), len(entries)
+
+
 def debug(section, pdb):
     record = b"RSDS" + bytes(range(16)) + struct.pack("<I", 1) + pdb + b"\0"
-    rva = section.put(record)
-    entry = struct.pack("<2I2H4I", 0, 0, 0, 0, CODEVIEW, len(record), rva, section.offset(rva))
-    return section.put(entry), len(entry)
+    return debug_entries(section, [(CODEVIEW, record, None)])
+
+
+def misc_record(data, unicode=0, length=None):
+    """An IMAGE_DEBUG_MISC record whose Length field defaults to the record's size."""
+    length = 12 + len(data) if length is None else length
+    return struct.pack("<2I2BH", 1, length, unicode, 0, 0) + data
+
+
+def misc_debug(section):
+    name = b"debug_misc32.exe"
+    return debug_entries(
+        section,
+        [
+            (MISC, misc_record(name.ljust(260, b"\0")), None),
+            (MISC, misc_record(name.decode().encode("utf-16-le").ljust(260, b"\0"), unicode=1), None),
+            # The fixed fields alone, with no Data.
+            (MISC, misc_record(b""), None),
+            # pefile decodes only Unicode values 0 and 1.
+            (MISC, misc_record(name, unicode=2), None),
+            # pefile sizes Data from SizeOfData and ignores Length.
+            (MISC, misc_record(name, length=0xFFFFFFFF), None),
+            # SizeOfData runs past the end of the file.
+            (MISC, misc_record(name), 0x10000),
+            # Shorter than the fixed fields.
+            (MISC, misc_record(b"")[:8], None),
+        ],
+    )
 
 
 # Byte offsets in IMAGE_LOAD_CONFIG_DIRECTORY (PE32, PE32+): DynamicValueRelocTableOffset,
@@ -236,11 +271,10 @@ def tls(section, wide, image_base):
     addresses = [template, template + 0x10, index, callbacks]
     directory = struct.pack(f"<4{pointer}2I", *(image_base + a for a in addresses), 0x20, 0x00300000)
     return section.put(directory, 8), len(directory)
-def shared_debug(section, count, record_size):
-    """`count` CodeView entries that all point at one RSDS record of `record_size` bytes."""
-    record = b"RSDS" + bytes(20) + b"p" * (record_size - 24)
+def shared_debug(section, count, kind, record):
+    """`count` debug entries of type `kind` that all point at one record."""
     rva = section.put(record)
-    entry = struct.pack("<2I2H4I", 0, 0, 0, 0, CODEVIEW, record_size, rva, section.offset(rva))
+    entry = struct.pack("<2I2H4I", 0, 0, 0, 0, kind, len(record), rva, section.offset(rva))
     return section.put(entry * count), len(entry) * count
 
 
@@ -550,6 +584,9 @@ def fixtures():
         "high_ordinal_base.dll": build(AMD64, True, 0x2022, GUI, high_ordinal_base),
         "huge_export_count.dll": build(AMD64, True, 0x2022, GUI, huge_export_count),
         "sample32.exe": build(I386, False, 0x0102, CUI, exe),
+        "debug_misc32.exe": build(
+            I386, False, 0x0102, CUI, [(b".text", CODE, code), (b".rdata", DATA, lambda s: {DIR_DEBUG: misc_debug(s)})]
+        ),
         "driver.sys": build(AMD64, True, 0x0022, NATIVE, driver),
         "header_imports.exe": header_imports(build(AMD64, True, 0x0022, CUI, [(b".text", CODE, code)])),
         "load_config64.dll": build(AMD64, True, 0x2022, GUI, load_config_layout(True, every_dynamic_relocation(True))),
@@ -707,7 +744,19 @@ def crafted():
         "shared_delay_thunks.dll": build(AMD64, True, 0x2022, GUI, shared_delay_thunks),
         # 300 debug entries share one CodeView record with a 4,072-byte PDB name.
         "shared_codeview.dll": build(
-            AMD64, True, 0x2022, GUI, [(b".rdata", DATA, lambda s: {DIR_DEBUG: shared_debug(s, 300, 4096)})]
+            AMD64,
+            True,
+            0x2022,
+            GUI,
+            [(b".rdata", DATA, lambda s: {DIR_DEBUG: shared_debug(s, 300, CODEVIEW, b"RSDS" + bytes(20) + b"p" * 4072)})],
+        ),
+        # 300 debug entries share one MISC record with 4,084 bytes of Data.
+        "shared_misc.dll": build(
+            AMD64,
+            True,
+            0x2022,
+            GUI,
+            [(b".rdata", DATA, lambda s: {DIR_DEBUG: shared_debug(s, 300, MISC, misc_record(b"m" * 4084))})],
         ),
         # The resource root claims 131,070 entries in a 16-byte directory.
         "huge_count.dll": build(AMD64, True, 0x2022, GUI, huge_count),
