@@ -3,7 +3,7 @@
 use pyo3::create_exception;
 use pyo3::exceptions::{PyAttributeError, PyException, PyOverflowError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 create_exception!(
     peoxide,
@@ -38,6 +38,8 @@ macro_rules! py_class {
     };
 }
 
+#[rustfmt::skip]
+mod constants;
 mod data;
 mod directories;
 mod exception;
@@ -114,5 +116,33 @@ impl<'a, 'py> FromPyObject<'a, 'py> for SaturatingI64 {
 fn peoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PE>()?;
     m.add("PEFormatError", m.py().get_type::<PEFormatError>())?;
-    Ok(())
+    add_constants(m)
+}
+
+/// pefile's module-level lookup tables, built as pefile builds them so that keys, values and
+/// insertion order match.
+fn add_constants(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    for &(attribute, pairs) in constants::TWO_WAY {
+        // pefile's `two_way_dict`: every value to its last name, then every name to its value.
+        let dict = PyDict::new(py);
+        for &(name, value) in pairs {
+            dict.set_item(value, name)?;
+        }
+        for &(name, value) in pairs {
+            dict.set_item(name, value)?;
+        }
+        m.add(attribute, dict)?;
+    }
+    let sublang = PyDict::new(py);
+    for &(name, value) in constants::SUBLANG {
+        sublang.set_item(name, value)?;
+    }
+    for &(name, value) in constants::SUBLANG {
+        match sublang.get_item(value)? {
+            Some(names) => names.cast_into::<PyList>()?.append(name)?,
+            None => sublang.set_item(value, PyList::new(py, [name])?)?,
+        }
+    }
+    m.add("SUBLANG", sublang)
 }

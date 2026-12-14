@@ -7,13 +7,14 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyList, PyTuple};
 
+use crate::constants::{DLL_CHARACTERISTICS_FLAGS, IMAGE_FILE_FLAGS, SECTION_FLAGS};
 use crate::data::{bytes_from_data, extract_packable, saturating_i64, slice, uint_from_data};
 use crate::directories::{
     BaseRelocationData, BoundImportDescData, DebugData, ExportDirData, ImportDescData, RichHeader,
     TlsData,
 };
 use crate::exception::exception_entries;
-use crate::flags::{DLL_CHARACTERISTICS_FLAGS, IMAGE_FILE_FLAGS, SECTION_FLAGS, with_flags};
+use crate::flags::with_flags;
 use crate::headers::{DosHeader, FileHeader, NtHeaders, OptionalHeader};
 use crate::load_config::LoadConfigData;
 use crate::resource::ResourceDirData;

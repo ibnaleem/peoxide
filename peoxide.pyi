@@ -8,9 +8,43 @@ from typing import Any, final
 
 from typing_extensions import Self
 
-__all__ = ["PE", "PEFormatError"]
+__all__ = [
+    "DEBUG_TYPE",
+    "DIRECTORY_ENTRY",
+    "DLL_CHARACTERISTICS",
+    "EX_DLL_CHARACTERISTICS",
+    "IMAGE_CHARACTERISTICS",
+    "LANG",
+    "MACHINE_TYPE",
+    "PE",
+    "PEFormatError",
+    "REGISTERS",
+    "RELOCATION_TYPE",
+    "RESOURCE_TYPE",
+    "SECTION_CHARACTERISTICS",
+    "SUBLANG",
+    "SUBSYSTEM_TYPE",
+    "UNWIND_INFO_FLAGS",
+]
 
 class PEFormatError(Exception): ...
+
+# pefile's lookup tables: each maps names to values and values to names.
+DIRECTORY_ENTRY: dict[str | int, str | int]
+IMAGE_CHARACTERISTICS: dict[str | int, str | int]
+SECTION_CHARACTERISTICS: dict[str | int, str | int]
+DEBUG_TYPE: dict[str | int, str | int]
+SUBSYSTEM_TYPE: dict[str | int, str | int]
+MACHINE_TYPE: dict[str | int, str | int]
+RELOCATION_TYPE: dict[str | int, str | int]
+DLL_CHARACTERISTICS: dict[str | int, str | int]
+EX_DLL_CHARACTERISTICS: dict[str | int, str | int]
+UNWIND_INFO_FLAGS: dict[str | int, str | int]
+REGISTERS: dict[str | int, str | int]
+RESOURCE_TYPE: dict[str | int, str | int]
+LANG: dict[str | int, str | int]
+# Names map to values; values map to the list of names that share them.
+SUBLANG: dict[str | int, int | list[str]]
 
 @final
 class _DosHeader:
