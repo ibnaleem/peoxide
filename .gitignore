@@ -33,7 +33,10 @@ rustc-ice-*.txt
 # Claude Code
 CLAUDE.md
 AGENTS.md
-.claude/
+.claude/*
+!.claude/skills/
+.claude/skills/*
+!.claude/skills/verify-peoxide/
 .claude.*
 .mcp.*
 
