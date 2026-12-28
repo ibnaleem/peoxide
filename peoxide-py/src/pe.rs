@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use pyo3::IntoPyObjectExt;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{
@@ -89,8 +91,21 @@ pub(crate) struct PE {
     resources: PyOnceLock<Option<Py<ResourceDirData>>>,
     load_config: PyOnceLock<Option<Py<LoadConfigData>>>,
     version: VersionLists,
-    pe: peoxide_core::Pe,
+    /// Shared with the imports, which read their details from the file when asked.
+    pe: Arc<peoxide_core::Pe>,
     data: Py<PyBytes>,
+}
+
+impl PE {
+    fn import_list(
+        &self,
+        py: Python<'_>,
+        dlls: &[peoxide_core::ImportDll],
+    ) -> PyResult<Py<PyList>> {
+        list(py, dlls, |py, dll| {
+            ImportDescData::new(py, dll, &self.pe, &self.data)
+        })
+    }
 }
 
 #[pymethods]
@@ -179,7 +194,7 @@ impl PE {
             resources: PyOnceLock::new(),
             load_config: PyOnceLock::new(),
             version: VersionLists::new(py, &pe.version)?,
-            pe,
+            pe: Arc::new(pe),
             data: data.unbind(),
         })
     }
@@ -298,7 +313,7 @@ impl PE {
     #[getter]
     fn DIRECTORY_ENTRY_IMPORT(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
         self.imports
-            .get_or_try_init(py, || list(py, &self.pe.imports, ImportDescData::new))
+            .get_or_try_init(py, || self.import_list(py, &self.pe.imports))
             .map(|l| l.clone_ref(py))
     }
 
@@ -316,7 +331,7 @@ impl PE {
     #[getter]
     fn DIRECTORY_ENTRY_DELAY_IMPORT(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
         self.delay_imports
-            .get_or_try_init(py, || list(py, &self.pe.delay_imports, ImportDescData::new))
+            .get_or_try_init(py, || self.import_list(py, &self.pe.delay_imports))
             .map(|l| l.clone_ref(py))
     }
 

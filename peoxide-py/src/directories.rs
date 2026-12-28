@@ -1,4 +1,6 @@
-use peoxide_core::{RelocationFormat, layout};
+use std::sync::Arc;
+
+use peoxide_core::{ImportDetails, ImportTables, Pe, RelocationFormat, layout};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
@@ -8,20 +10,231 @@ use pyo3::types::{PyBytes, PyList};
 use crate::constants::EX_DLL_CHARACTERISTICS_FLAGS;
 use crate::flags::with_flags;
 use crate::structure::Structure;
-use crate::{bytes, list};
+use crate::{PEFormatError, bytes, list, no_panic};
 
-py_class!(ImportData from peoxide_core::ImportSymbol as (py, c) {
-    name: Option<Py<PyBytes>> = c.name.as_deref().map(|n| bytes(py, n)),
-    hint: Option<u16> = c.hint,
-    ordinal: Option<u16> = c.ordinal,
-    import_by_ordinal: bool = c.ordinal.is_some(),
-    address: u64 = c.address,
+py_class!(
+    ImageImportDescriptor from peoxide_core::ImportDescriptor as (py, c),
+    Structure::new(&layout::IMPORT_DESCRIPTOR, c.file_offset) => {
+    OriginalFirstThunk: u32 = c.fields[0],
+    Characteristics: u32 = c.fields[0],
+    TimeDateStamp: u32 = c.fields[1],
+    ForwarderChain: u32 = c.fields[2],
+    Name: u32 = c.fields[3],
+    FirstThunk: u32 = c.fields[4],
 });
 
-py_class!(ImportDescData from peoxide_core::ImportDll as (py, c) {
-    dll: Py<PyBytes> = bytes(py, &c.dll),
-    imports: Py<PyList> = list(py, &c.imports, ImportData::new)?,
+py_class!(
+    ImageDelayImportDescriptor from peoxide_core::ImportDescriptor as (py, c),
+    Structure::new(&layout::DELAY_IMPORT_DESCRIPTOR, c.file_offset) => {
+    grAttrs: u32 = c.fields[0],
+    szName: u32 = c.fields[1],
+    phmod: u32 = c.fields[2],
+    pIAT: u32 = c.fields[3],
+    pINT: u32 = c.fields[4],
+    pBoundIAT: u32 = c.fields[5],
+    pUnloadIAT: u32 = c.fields[6],
+    dwTimeStamp: u32 = c.fields[7],
 });
+
+py_class!(
+    ImageThunkData from peoxide_core::Thunk as (py, c),
+    Structure::new(c.layout, c.file_offset) => {
+    ForwarderString: u64 = c.value,
+    Function: u64 = c.value,
+    Ordinal: u64 = c.value,
+    AddressOfData: u64 = c.value,
+});
+
+#[pymethods]
+impl ImageThunkData {
+    /// A zero in the file ends the table, so no import has one. A virtual address equal to
+    /// ImageBase reads as 0 here, but pefile looks for zeros before it changes the address.
+    fn all_zeroes(&self) -> bool {
+        false
+    }
+}
+
+/// `struct_table` and `struct_iat`.
+type ThunkPair = (Py<ImageThunkData>, Option<Py<ImageThunkData>>);
+
+/// What the imports of one DLL share. It holds the parsed file and not the `PE` object, which
+/// holds the imports: Python could never free such a cycle.
+struct DllTables {
+    pe: Arc<Pe>,
+    data: Py<PyBytes>,
+    tables: ImportTables,
+    /// By `ImportData::index`, and made when the first is read: a lock in each import would add
+    /// to the memory of files whose structures nobody reads.
+    thunks: PyOnceLock<Box<[PyOnceLock<ThunkPair>]>>,
+}
+
+impl DllTables {
+    /// `read` finds again what `PE()` found, so it always finds something.
+    fn read<T>(
+        &self,
+        py: Python<'_>,
+        read: impl FnOnce(&Pe, &[u8], &ImportTables) -> Option<T>,
+    ) -> PyResult<T> {
+        no_panic(|| read(&self.pe, self.data.as_bytes(py), &self.tables))?
+            .ok_or_else(|| PEFormatError::new_err("the import table can't be read"))
+    }
+}
+
+/// An import holds only what most callers read. The rest is worked out from the file on each
+/// access, since a large DLL has thousands of imports.
+#[pyclass(frozen, module = "peoxide")]
+struct ImportData {
+    #[pyo3(get)]
+    name: Py<PyAny>,
+    #[pyo3(get)]
+    hint: Py<PyAny>,
+    #[pyo3(get)]
+    ordinal: Py<PyAny>,
+    #[pyo3(get)]
+    address: Py<PyAny>,
+    dll: Arc<DllTables>,
+    index: u32,
+}
+
+impl ImportData {
+    fn new(
+        py: Python<'_>,
+        symbol: &peoxide_core::ImportSymbol,
+        dll: &Arc<DllTables>,
+    ) -> PyResult<Self> {
+        let name = symbol.name.as_deref().map(|n| bytes(py, n));
+        let address = dll.pe.import_address(&dll.tables, symbol.index);
+        Ok(ImportData {
+            name: name.into_py_any(py)?,
+            hint: symbol.hint.into_py_any(py)?,
+            ordinal: symbol.ordinal.into_py_any(py)?,
+            address: address.into_py_any(py)?,
+            dll: dll.clone(),
+            index: symbol.index,
+        })
+    }
+
+    fn details(&self, py: Python<'_>) -> PyResult<ImportDetails> {
+        self.dll.read(py, |pe, data, tables| {
+            pe.import_details(data, tables, self.index)
+        })
+    }
+
+    fn thunks<'a>(&'a self, py: Python<'_>) -> PyResult<&'a ThunkPair> {
+        let thunks = self.dll.thunks.get_or_init(py, || {
+            (0..self.dll.tables.symbol_slots())
+                .map(|_| PyOnceLock::new())
+                .collect()
+        });
+        thunks[self.index as usize].get_or_try_init(py, || {
+            let details = self.details(py)?;
+            let bound = details.bound.map(|iat| ImageThunkData::new(py, &iat));
+            Ok((ImageThunkData::new(py, &details.thunk)?, bound.transpose()?))
+        })
+    }
+}
+
+#[pymethods]
+impl ImportData {
+    #[getter]
+    fn import_by_ordinal(&self, py: Python<'_>) -> bool {
+        !self.ordinal.is_none(py)
+    }
+
+    #[getter]
+    fn struct_table(&self, py: Python<'_>) -> PyResult<Py<ImageThunkData>> {
+        Ok(self.thunks(py)?.0.clone_ref(py))
+    }
+
+    /// The import's entry in the address table, or `None` where it is the same as the one in
+    /// the lookup table or there is only one table.
+    #[getter]
+    fn struct_iat(&self, py: Python<'_>) -> PyResult<Option<Py<ImageThunkData>>> {
+        Ok(self.thunks(py)?.1.as_ref().map(|iat| iat.clone_ref(py)))
+    }
+
+    #[getter]
+    fn bound(&self, py: Python<'_>) -> PyResult<Option<u64>> {
+        Ok(self.details(py)?.bound.map(|iat| iat.value))
+    }
+
+    #[getter]
+    fn hint_name_table_rva(&self, py: Python<'_>) -> PyResult<Option<u64>> {
+        Ok(self.details(py)?.hint_name_rva)
+    }
+
+    #[getter]
+    fn name_offset(&self, py: Python<'_>) -> PyResult<Option<i64>> {
+        Ok(self.details(py)?.name_offset)
+    }
+
+    /// The same as `thunk_offset`, on imports by name too, as in pefile.
+    #[getter]
+    fn ordinal_offset(&self, py: Python<'_>) -> PyResult<i64> {
+        self.thunk_offset(py)
+    }
+
+    #[getter]
+    fn thunk_offset(&self, py: Python<'_>) -> PyResult<i64> {
+        Ok(self.details(py)?.thunk.file_offset)
+    }
+
+    #[getter]
+    fn thunk_rva(&self, py: Python<'_>) -> PyResult<Option<i64>> {
+        Ok(self.details(py)?.thunk_rva)
+    }
+}
+
+#[pyclass(frozen, module = "peoxide")]
+pub(crate) struct ImportDescData {
+    #[pyo3(get)]
+    dll: Py<PyBytes>,
+    #[pyo3(get)]
+    imports: Py<PyList>,
+    tables: Arc<DllTables>,
+    structure: PyOnceLock<Py<PyAny>>,
+}
+
+impl ImportDescData {
+    pub(crate) fn new(
+        py: Python<'_>,
+        dll: &peoxide_core::ImportDll,
+        pe: &Arc<Pe>,
+        data: &Py<PyBytes>,
+    ) -> PyResult<Self> {
+        let tables = Arc::new(DllTables {
+            pe: pe.clone(),
+            data: data.clone_ref(py),
+            tables: dll.tables,
+            thunks: PyOnceLock::new(),
+        });
+        Ok(ImportDescData {
+            dll: bytes(py, &dll.dll),
+            imports: list(py, &dll.imports, |py, symbol| {
+                ImportData::new(py, symbol, &tables)
+            })?,
+            tables,
+            structure: PyOnceLock::new(),
+        })
+    }
+}
+
+#[pymethods]
+impl ImportDescData {
+    #[getter]
+    fn r#struct(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.structure
+            .get_or_try_init(py, || {
+                let descriptor = &self.tables.read(py, Pe::import_descriptor)?;
+                if self.tables.tables.delay {
+                    ImageDelayImportDescriptor::new(py, descriptor)?.into_py_any(py)
+                } else {
+                    ImageImportDescriptor::new(py, descriptor)?.into_py_any(py)
+                }
+            })
+            .map(|s| s.clone_ref(py))
+    }
+}
 
 py_class!(ExportData from peoxide_core::ExportSymbol as (py, c) {
     name: Option<Py<PyBytes>> = c.name.as_deref().map(|n| bytes(py, n)),

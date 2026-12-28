@@ -15,6 +15,7 @@ pub use exports::ExportSymbol;
 mod headers;
 mod imphash;
 mod imports;
+pub use imports::{ImportDescriptor, ImportDetails, ImportTables, Thunk};
 pub mod layout;
 mod load_config;
 pub use load_config::{
@@ -64,6 +65,7 @@ pub struct Pe {
 
 pub struct ImportDll {
     pub dll: Vec<u8>,
+    pub tables: ImportTables,
     pub imports: Vec<ImportSymbol>,
 }
 
@@ -73,8 +75,9 @@ pub struct ImportSymbol {
     pub name: Option<Vec<u8>>,
     pub hint: Option<u16>,
     pub ordinal: Option<u16>,
-    /// Virtual address of the symbol's IAT slot (image base + RVA), as pefile reports it.
-    pub address: u64,
+    /// The symbol's place in the thunk tables, where `Pe::import_address` and
+    /// `Pe::import_details` find the rest. Invalid entries leave holes in the numbering.
+    pub index: u32,
 }
 
 /// Imports that mark an image as a kernel-mode driver (pefile's heuristic).

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use crate::layout::{self, Layout};
 use crate::{ImportDll, ImportSymbol, Pe};
 
 /// pefile's cap on thunk-table entries read per file, across imports and delay imports.
@@ -16,6 +17,7 @@ const MACHINE_I386: u16 = 0x14c;
 /// Where the two directories differ. Field positions count 4-byte words.
 struct DirectoryKind {
     index: usize,
+    delay: bool,
     descriptor_size: i64,
     attributes: Option<usize>,
     name: usize,
@@ -29,6 +31,7 @@ struct DirectoryKind {
 /// `IMAGE_IMPORT_DESCRIPTOR`.
 const IMPORTS: DirectoryKind = DirectoryKind {
     index: 1,
+    delay: false,
     descriptor_size: 20,
     attributes: None,
     name: 3,
@@ -40,6 +43,7 @@ const IMPORTS: DirectoryKind = DirectoryKind {
 /// `IMAGE_DELAYLOAD_DESCRIPTOR`.
 const DELAY_IMPORTS: DirectoryKind = DirectoryKind {
     index: 13,
+    delay: true,
     descriptor_size: 32,
     attributes: Some(0),
     name: 1,
@@ -48,13 +52,62 @@ const DELAY_IMPORTS: DirectoryKind = DirectoryKind {
     drops_descriptor_over_cap: true,
 };
 
-/// A descriptor's name and tables as RVAs. `vas` marks tables whose entries are VAs.
-struct Descriptor {
-    name: i64,
-    int: i64,
-    iat: i64,
+/// The fields that hold VAs in an old delay descriptor: szName, pIAT, pINT, pBoundIAT, pUnloadIAT.
+const DELAY_ADDRESSES: [usize; 5] = [1, 3, 4, 5, UNLOAD_IAT];
+const UNLOAD_IAT: usize = 6;
+const MODULE_HANDLE: usize = 2;
+
+/// A descriptor as pefile's `struct` holds it.
+pub struct ImportDescriptor {
+    pub file_offset: i64,
+    /// In the order of the layout. Only a delay descriptor has the last three.
+    pub fields: [u32; 8],
+    /// The thunk tables hold VAs. So did the addresses in `fields`, which are RVAs now.
     vas: bool,
 }
+
+/// Where a DLL's descriptor and thunk tables are, to read what `ImportSymbol` leaves out.
+#[derive(Clone, Copy)]
+pub struct ImportTables {
+    pub delay: bool,
+    vas: bool,
+    descriptor: i64,
+    lookup: i64,
+    addresses: i64,
+    /// How many entries pefile keeps of each table, 0 for one that it drops.
+    lookup_len: u32,
+    addresses_len: u32,
+}
+
+impl ImportTables {
+    /// The number of entries in the table the symbols come from.
+    pub fn symbol_slots(&self) -> usize {
+        let len = match self.lookup_len {
+            0 => self.addresses_len,
+            len => len,
+        };
+        len as usize
+    }
+}
+
+/// One entry of a thunk table.
+pub struct Thunk {
+    pub layout: &'static Layout,
+    pub file_offset: i64,
+    pub value: u64,
+}
+
+/// What pefile tells about an import besides `ImportSymbol`.
+pub struct ImportDetails {
+    pub thunk: Thunk,
+    pub thunk_rva: Option<i64>,
+    /// The entry in the address table, where it differs from the one in the lookup table.
+    pub bound: Option<Thunk>,
+    /// `None` for an import by ordinal, like `name_offset`.
+    pub hint_name_rva: Option<u64>,
+    pub name_offset: Option<i64>,
+}
+
 const MAX_NAME_LENGTH: i64 = 0x200;
 /// pefile drops a table that has nothing but invalid names once it has skipped more than this
 /// many and finds another.
@@ -217,30 +270,30 @@ impl Pe {
     }
 
     /// pefile's `parse_imports` for a descriptor's lookup and address tables; `None` where
-    /// it raises and the descriptor is dropped.
+    /// it raises and the descriptor is dropped. Sets the lengths in `tables`.
     fn import_symbols(
         &self,
         data: &[u8],
-        descriptor: &Descriptor,
+        tables: &mut ImportTables,
         max_length: i64,
         symbols_read: &mut u32,
     ) -> Option<Vec<ImportSymbol>> {
         let entries = |table| match table {
-            ThunkTable::Entries(entries) if !entries.is_empty() => Some(entries),
-            _ => None,
+            ThunkTable::Entries(entries) => entries,
+            ThunkTable::Unreadable => Vec::new(),
         };
-        let vas = descriptor.vas;
+        let vas = tables.vas;
         // pefile reads both tables, so both count towards the cap.
-        let lookup = self.thunk_table(data, descriptor.int, max_length, vas, symbols_read);
-        let addresses = self.thunk_table(data, descriptor.iat, max_length, vas, symbols_read);
-        let table = entries(lookup).or_else(|| entries(addresses))?;
+        let lookup = entries(self.thunk_table(data, tables.lookup, max_length, vas, symbols_read));
+        let addresses =
+            entries(self.thunk_table(data, tables.addresses, max_length, vas, symbols_read));
+        tables.lookup_len = lookup.len() as u32;
+        tables.addresses_len = addresses.len() as u32;
+        let table = if lookup.is_empty() { addresses } else { lookup };
         let address_mask = self.ordinal_flag() - 1;
-        let image_base = self.headers.optional_header.image_base;
-        let iat = descriptor.iat as u64;
         let mut symbols = Vec::new();
         let mut invalid_names = 0;
         for (index, value) in table.into_iter().enumerate() {
-            let address = crate::iat_slot_address(image_base, iat, index, self.thunk_size());
             if value & self.ordinal_flag() != 0 {
                 let ordinal = (value & 0xFFFF) as u16;
                 if ordinal != 0 {
@@ -248,7 +301,7 @@ impl Pe {
                         name: None,
                         hint: None,
                         ordinal: Some(ordinal),
-                        address,
+                        index: index as u32,
                     });
                 }
                 continue;
@@ -270,11 +323,80 @@ impl Pe {
                     name: Some(name.to_vec()),
                     hint: hint.map(u16::from_le_bytes),
                     ordinal: None,
-                    address,
+                    index: index as u32,
                 });
             }
         }
         Some(symbols)
+    }
+
+    /// Virtual address of a symbol's IAT slot (image base + RVA), as pefile reports it.
+    pub fn import_address(&self, tables: &ImportTables, index: u32) -> u64 {
+        crate::iat_slot_address(
+            self.headers.optional_header.image_base,
+            tables.addresses as u64,
+            index as usize,
+            self.thunk_size(),
+        )
+    }
+
+    /// The descriptor `tables` came from. `None` only for the `tables` of another file.
+    pub fn import_descriptor(
+        &self,
+        data: &[u8],
+        tables: &ImportTables,
+    ) -> Option<ImportDescriptor> {
+        let kind = if tables.delay {
+            &DELAY_IMPORTS
+        } else {
+            &IMPORTS
+        };
+        self.descriptor_at(data, tables.descriptor, kind)
+    }
+
+    /// Reads a symbol's thunks again. `None` only for the `tables` of another file.
+    pub fn import_details(
+        &self,
+        data: &[u8],
+        tables: &ImportTables,
+        index: u32,
+    ) -> Option<ImportDetails> {
+        let read = |table| self.thunk_at(data, table, index, tables.vas);
+        let (thunk, bound) = if tables.lookup_len == 0 {
+            (read(tables.addresses)?, None)
+        } else {
+            let thunk = read(tables.lookup)?;
+            let address = (index < tables.addresses_len).then(|| read(tables.addresses));
+            let bound = address
+                .flatten()
+                .filter(|address| address.value != thunk.value);
+            (thunk, bound)
+        };
+        let hint_name_rva = (thunk.value & self.ordinal_flag() == 0).then_some(thunk.value);
+        Some(ImportDetails {
+            // Not always the RVA it was read from: sections can share a part of the file.
+            thunk_rva: self.rva_from_offset(thunk.file_offset),
+            name_offset: hint_name_rva
+                .and_then(|rva| self.offset_from_rva((rva as i64).saturating_add(2))),
+            hint_name_rva,
+            bound,
+            thunk,
+        })
+    }
+
+    fn thunk_at(&self, data: &[u8], table: i64, index: u32, vas: bool) -> Option<Thunk> {
+        let size = self.thunk_size();
+        let rva = table + i64::from(index) * size as i64;
+        let value = self.uint_at_rva(data, rva, size)?;
+        Some(Thunk {
+            layout: if size == 8 {
+                &layout::THUNK_DATA64
+            } else {
+                &layout::THUNK_DATA
+            },
+            file_offset: self.offset_from_rva(rva)?,
+            value: if vas { self.normalize_va(value) } else { value },
+        })
     }
 
     /// The import and delay-import tables, with pefile's one `MAX_IMPORT_SYMBOLS` counter
@@ -287,32 +409,43 @@ impl Pe {
     }
 
     /// A descriptor's fields; `None` at the all-zero terminator or where it cannot be read.
-    fn descriptor_at(&self, data: &[u8], rva: i64, kind: &DirectoryKind) -> Option<Descriptor> {
+    fn descriptor_at(
+        &self,
+        data: &[u8],
+        rva: i64,
+        kind: &DirectoryKind,
+    ) -> Option<ImportDescriptor> {
+        let file_offset = self.offset_from_rva(rva)?;
         let bytes = self.bytes_at(data, rva, kind.descriptor_size)?;
         if bytes.len() as i64 != kind.descriptor_size || bytes.iter().all(|&b| b == 0) {
             return None;
         }
-        let field = |i: usize| u32::from_le_bytes(std::array::from_fn(|byte| bytes[4 * i + byte]));
+        let mut fields = [0; 8];
+        for (field, bytes) in fields.iter_mut().zip(bytes.as_chunks().0) {
+            *field = u32::from_le_bytes(*bytes);
+        }
         // Old delay descriptors (attributes 0, x86 only) hold VAs instead of RVAs.
-        let vas = kind.attributes.is_some_and(|i| field(i) == 0)
+        let vas = kind.attributes.is_some_and(|i| fields[i] == 0)
             && self.headers.file_header.machine == MACHINE_I386;
-        let address = |i: usize| {
-            let value = u64::from(field(i));
-            let rva = if vas { self.normalize_va(value) } else { value };
+        if vas {
             // Never above the u32 it came from.
-            rva as i64
-        };
-        Some(Descriptor {
-            name: address(kind.name),
-            int: address(kind.int),
-            iat: address(kind.iat),
+            let rva = |va: u32| self.normalize_va(va.into()) as u32;
+            for i in DELAY_ADDRESSES {
+                fields[i] = rva(fields[i]);
+            }
+            // pefile takes phmod from pUnloadIAT, after that has become an RVA.
+            fields[MODULE_HANDLE] = rva(fields[UNLOAD_IAT]);
+        }
+        Some(ImportDescriptor {
+            file_offset,
+            fields,
             vas,
         })
     }
 
     /// pefile's bound on a descriptor's thunk tables. `next` is the RVA after the descriptor.
-    fn table_max_length(&self, descriptor: &Descriptor, next: i64, file_offset: i64) -> i64 {
-        let (int, iat) = (descriptor.int, descriptor.iat);
+    fn table_max_length(&self, tables: &ImportTables, next: i64, file_offset: i64) -> i64 {
+        let (int, iat) = (tables.lookup, tables.addresses);
         if next > int || next > iat {
             (next - int).max(next - iat)
         } else {
@@ -345,17 +478,24 @@ impl Pe {
         // A descriptor either has symbols, which count towards MAX_IMPORT_SYMBOLS, or is one of
         // the few empty ones allowed, so the walk ends even where sections repeat the same bytes.
         while rva != 0 {
-            let Some(file_offset) = self.offset_from_rva(rva) else {
-                break;
-            };
             let Some(descriptor) = self.descriptor_at(data, rva, kind) else {
                 break;
             };
+            let field = |i: usize| i64::from(descriptor.fields[i]);
+            let mut tables = ImportTables {
+                delay: kind.delay,
+                vas: descriptor.vas,
+                descriptor: rva,
+                lookup: field(kind.int),
+                addresses: field(kind.iat),
+                lookup_len: 0,
+                addresses_len: 0,
+            };
             rva += kind.descriptor_size;
-            let max_length = self.table_max_length(&descriptor, rva, file_offset);
+            let max_length = self.table_max_length(&tables, rva, descriptor.file_offset);
             // pefile reads the tables before it checks the error count.
             let symbols = self
-                .import_symbols(data, &descriptor, max_length, symbols_read)
+                .import_symbols(data, &mut tables, max_length, symbols_read)
                 .unwrap_or_default();
             if empty_descriptors > MAX_EMPTY_DESCRIPTORS {
                 break;
@@ -367,10 +507,11 @@ impl Pe {
             if kind.drops_descriptor_over_cap && *symbols_read > MAX_IMPORT_SYMBOLS {
                 break;
             }
-            let dll = self.dll_name(data, descriptor.name);
+            let dll = self.dll_name(data, field(kind.name));
             if !dll.is_empty() {
                 dlls.push(ImportDll {
                     dll,
+                    tables,
                     imports: symbols,
                 });
             }

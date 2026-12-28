@@ -18,6 +18,7 @@ peoxide has not been released yet. Everything below is on `main`.
 - Exports: `DIRECTORY_ENTRY_EXPORT`, rebuilt from the raw export tables so ordinals and ordinal-only exports are kept. Damaged tables are read as far as pefile reads them: the name table ends at a name with characters pefile refuses or at one repeated more than ten times, and `address` is `None` for a function the table has no data for.
 - Hashes: `get_imphash()` and `get_exphash()`, MD5 by default with an `algorithm=` argument.
 - Delay imports: `DIRECTORY_ENTRY_DELAY_IMPORT`.
+- Import details: `struct` on every imported and delay-loaded DLL, and `struct_table`, `struct_iat`, `bound`, `hint_name_table_rva`, `name_offset`, `ordinal_offset`, `thunk_offset` and `thunk_rva` on every import. They are read from the file on access.
 - Debug: `DIRECTORY_ENTRY_DEBUG` with CodeView, MISC and EX DLL characteristics entries.
 - Rich header: `RICH_HEADER` and `get_rich_header_hash`.
 - Relocations: `DIRECTORY_ENTRY_BASERELOC`.

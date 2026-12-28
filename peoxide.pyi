@@ -341,15 +341,51 @@ class _Section(_Structure):
     def get_rva_from_offset(self, offset: int) -> int: ...
 
 @final
+class _ImageImportDescriptor(_Structure):
+    OriginalFirstThunk: int
+    Characteristics: int
+    TimeDateStamp: int
+    ForwarderChain: int
+    Name: int
+    FirstThunk: int
+
+@final
+class _ImageDelayImportDescriptor(_Structure):
+    grAttrs: int
+    szName: int
+    phmod: int
+    pIAT: int
+    pINT: int
+    pBoundIAT: int
+    pUnloadIAT: int
+    dwTimeStamp: int
+
+@final
+class _ImageThunkData(_Structure):
+    ForwarderString: int
+    Function: int
+    Ordinal: int
+    AddressOfData: int
+
+@final
 class _ImportData:
     name: bytes | None
     hint: int | None
     ordinal: int | None
     import_by_ordinal: bool
     address: int
+    struct_table: _ImageThunkData
+    struct_iat: _ImageThunkData | None
+    bound: int | None
+    hint_name_table_rva: int | None
+    name_offset: int | None
+    ordinal_offset: int
+    thunk_offset: int
+    thunk_rva: int | None
 
 @final
 class _ImportDescData:
+    struct: _ImageImportDescriptor | _ImageDelayImportDescriptor
     dll: bytes
     imports: list[_ImportData]
 

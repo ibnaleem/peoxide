@@ -8,30 +8,12 @@
 
 # Gaps still to be closed.
 [open]
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].bound
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].hint_name_table_rva
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].name_offset
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].ordinal_offset
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].struct_iat
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].struct_table
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].thunk_offset
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].thunk_rva
-missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].struct
 missing * pe.DIRECTORY_ENTRY_EXPORT.name
 missing * pe.DIRECTORY_ENTRY_EXPORT.struct
 missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].address_offset
 missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].forwarder_offset
 missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].name_offset
 missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].ordinal_offset
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].bound
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].hint_name_table_rva
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].name_offset
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].ordinal_offset
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].struct_iat
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].struct_table
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].thunk_offset
-missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].thunk_rva
-missing * pe.DIRECTORY_ENTRY_IMPORT[].struct
 missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].name.rva_ptr
 missing * pe.FileAlignment_Warning
 missing * pe.FileInfo[][].StringTable[].entries_lengths
