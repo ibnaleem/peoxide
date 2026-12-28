@@ -34,12 +34,12 @@ for symbol in pe.DIRECTORY_ENTRY_EXPORT.symbols:
 
 pefile is the standard way to read PE files from Python, and it is written in pure Python.
 peoxide parses the file in Rust (on top of [goblin](https://github.com/m4b/goblin)) and hands
-Python finished, read-only objects. It makes one call into Rust per file, not one per field,
-which is where the speedup comes from.
+Python finished objects. It makes one call into Rust per file, and one more for each directory
+it builds on first access, not one per field, which is where the speedup comes from.
 
 - **Fast.** See [Benchmark](#benchmark).
 - **Familiar.** Attribute names, types and values match pefile, so most read-only pefile code works unchanged.
-- **Safe on bad input.** Truncated, corrupted or non-PE data raises `peoxide.PEFormatError`. It never crashes the interpreter.
+- **Safe on bad input.** Truncated, corrupted or non-PE data either parses as far as it can be read or raises `peoxide.PEFormatError`. It never crashes the interpreter.
 
 ## Install
 
@@ -74,8 +74,12 @@ macOS arm64 wheels are not built right now. Apple Silicon users can build from s
 
 ## API
 
-`peoxide.PE(name=None, data=None)` parses a file path or a `bytes` object. Pass exactly one.
-Everything is parsed up front, and every attribute below is read-only.
+`peoxide.PE(name=None, data=None, fast_load=None)` parses a file path or a bytes-like object. Pass exactly one.
+Base relocations, exceptions, bound imports and the load config are parsed on first access, and
+everything else is parsed up front. Every `PE` attribute below is read-only.
+
+`fast_load`, `parse_data_directories()`, `full_load()`, `close()` and `with` are accepted so that
+pefile code runs unchanged. They have no effect.
 
 | Attribute | Contents |
 |---|---|
@@ -86,12 +90,18 @@ Everything is parsed up front, and every attribute below is read-only.
 | `sections` | List of sections with `Name` (8 raw bytes), `Misc_VirtualSize`, `VirtualAddress`, `SizeOfRawData`, `PointerToRawData`, `PointerToRelocations`, `PointerToLinenumbers`, `NumberOfRelocations`, `NumberOfLinenumbers`, `Characteristics` |
 | `DIRECTORY_ENTRY_IMPORT` | List of imported DLLs, each with `dll` (bytes) and `imports`. Each import has `name` (bytes or `None`), `hint`, `ordinal`, `import_by_ordinal` and `address` (the IAT slot's virtual address). |
 | `DIRECTORY_ENTRY_DELAY_IMPORT` | Delay-loaded DLLs, in the same shape as `DIRECTORY_ENTRY_IMPORT`. Empty when the file has none. |
-| `DIRECTORY_ENTRY_DEBUG` | Debug records, each with `struct` (`Characteristics`, `TimeDateStamp`, `MajorVersion`, `MinorVersion`, `Type`, `SizeOfData`, `AddressOfRawData`, `PointerToRawData`) and `entry`. CodeView records decode to `entry.PdbFileName`, `entry.Age`, the GUID fields and pefile's `entry.Signature_String`, MISC records (type 4) decode to `entry.DataType`, `entry.Length`, `entry.Unicode` and the raw `entry.Data` bytes, and type 20 decodes to `entry.ExDllCharacteristics` with its `IMAGE_DLLCHARACTERISTICS_EX_*` flags. Other types have `entry` set to `None`. |
-| `DIRECTORY_ENTRY_BASERELOC` | Base relocation blocks, each with `struct` (`VirtualAddress`, `SizeOfBlock`) and `entries`. Each entry has `type`, `rva` and `base_rva`. Built on first access, because large DLLs carry tens of thousands of entries. Empty when the file has none. |
+| `DIRECTORY_ENTRY_DEBUG` | Debug records, each with `struct` (`Characteristics`, `TimeDateStamp`, `MajorVersion`, `MinorVersion`, `Type`, `SizeOfData`, `AddressOfRawData`, `PointerToRawData`) and `entry`. CodeView records decode to `entry.PdbFileName`, `entry.Age`, the GUID fields and pefile's `entry.Signature_String`. In the older NB10 format they have `entry.Signature` instead of the GUID. MISC records (type 4) decode to `entry.DataType`, `entry.Length`, `entry.Unicode` and the raw `entry.Data` bytes, and type 20 decodes to `entry.ExDllCharacteristics` with its `IMAGE_DLLCHARACTERISTICS_EX_*` flags. Other types have `entry` set to `None`. |
+| `DIRECTORY_ENTRY_BASERELOC` | Base relocation blocks, each with `struct` (`VirtualAddress`, `SizeOfBlock`) and `entries`. Each entry has `struct` (`Data`), `type`, `rva` and `base_rva`. Built on first access, because large DLLs carry tens of thousands of entries. Empty when the file has none. |
+| `DIRECTORY_ENTRY_BOUND_IMPORT` | Bound DLLs, each with `struct` (`TimeDateStamp`, `OffsetModuleName`, `NumberOfModuleForwarderRefs`), `name` (bytes) and `entries`. Each entry is a forwarder reference with `struct` (`TimeDateStamp`, `OffsetModuleName`, `Reserved`) and `name`. Built on first access. Empty when the file has none. |
+| `DIRECTORY_ENTRY_EXCEPTION` | The function table of x64 and Itanium files. Each entry has `struct` (`BeginAddress`, `EndAddress`, `UnwindData`) and `unwindinfo`, which is `None` when the lowest bit of `UnwindData` is set. `unwindinfo` has `Version`, `Flags`, `SizeOfProlog`, `CountOfCodes`, `FrameRegister`, `FrameOffset`, the `UNW_FLAG_*` booleans and `UnwindCodes`. `ExceptionHandler`, `FunctionEntry` and `SizeOfEpilog` exist only on records that carry them, so check with `hasattr`. `get_chained_function_entry()` returns the entry that `FunctionEntry` points to, or `None`. Each unwind code has `struct`, `is_valid()` and `str()`, and the codes that hold a size or an offset have `get_alloc_size()` or `get_offset()`. Built on first access. Empty when the file has none or is for another machine. |
+| `DIRECTORY_ENTRY_TLS` | Has `struct` (`StartAddressOfRawData`, `EndAddressOfRawData`, `AddressOfIndex`, `AddressOfCallBacks`, `SizeOfZeroFill`, `Characteristics`), or is `None` when the file has no readable TLS directory. |
+| `DIRECTORY_ENTRY_LOAD_CONFIG` | Has `struct` and `dynamic_relocations`, or is `None` when the file has no readable load config. `struct` has pefile's fields, from `Size` to `GuardMemcpyFunctionPointer`. A structure whose `Size` stops early lacks the later ones, so check with `hasattr`. `dynamic_relocations` is a list, or `None` when there are none to read. Each item has `struct` (`Symbol`, `BaseRelocSize`), `symbol` and `relocations`, which are blocks as in `DIRECTORY_ENTRY_BASERELOC`. For symbols 3, 4 and 5 the entries have pefile's bit fields in `struct` and no `type`. Symbol 7, function overrides, has `func_relocs` and `bdd_relocs` instead of `relocations`. Built on first access. |
 | `DIRECTORY_ENTRY_RESOURCE` | The resource tree's root, or `None` when the file has no readable resource directory. A directory has `struct` (`Characteristics`, `TimeDateStamp`, `MajorVersion`, `MinorVersion`, `NumberOfNamedEntries`, `NumberOfIdEntries`) and `entries`. Each entry has `struct` (`Name`, `OffsetToData`, `NameOffset`, `Id`, `DataIsDirectory`, `OffsetToDirectory`), `name` (with `string`, `decode()` and `str()`, or `None` for ID entries), `id`, and either `directory` or `data`. A `data` leaf has `struct` (`OffsetToData`, `Size`, `CodePage`, `Reserved`), `lang` and `sublang`. Read a leaf's bytes with `pe.get_data(leaf.data.struct.OffsetToData, leaf.data.struct.Size)`. The per-block directories under RT_STRING also have `strings`, a dict from string ID to text, as in pefile. Built on first access. |
 | `VS_VERSIONINFO`, `VS_FIXEDFILEINFO`, `FileInfo` | Version information from RT_VERSION, as in pefile. `VS_VERSIONINFO` entries have `Length`, `ValueLength`, `Type` and `Key`. `VS_FIXEDFILEINFO` entries have the 13 fixed fields, from `Signature` to `FileDateLS`. `FileInfo` holds one list per version resource of StringFileInfo and VarFileInfo blocks, each with `Length`, `ValueLength`, `Type` and `Key`. A StringFileInfo block has `StringTable`, whose tables have `LangID` and `entries` (a dict of bytes to bytes). A VarFileInfo block has `Var`, whose entries have `entry` (for example `{b'Translation': '0x0409 0x04b0'}`). Like pefile, these attributes are missing when the file has no readable version information, so check with `hasattr`. |
 | `RICH_HEADER` | The decoded Rich header, with `checksum`, `values` (flattened `comp_id, count` pairs), `key`, `raw_data` and `clear_data`, or `None` when the file has none. |
 | `DIRECTORY_ENTRY_EXPORT` | Has `symbols`, a list where each symbol has `name` (bytes or `None`), `ordinal`, `address` (RVA) and `forwarder` (bytes or `None`). |
+| `PE_TYPE` | `0x10b` for PE32 or `0x20b` for PE32+, the same value as `OPTIONAL_HEADER.Magic`. |
+| `__data__` | The whole file as `bytes`. |
 
 Flags read as booleans, as in pefile. `FILE_HEADER.IMAGE_FILE_DLL`,
 `OPTIONAL_HEADER.IMAGE_DLLCHARACTERISTICS_NX_COMPAT` and `section.IMAGE_SCN_MEM_EXECUTE` are
@@ -100,7 +110,7 @@ examples, and every `IMAGE_FILE_*`, `IMAGE_DLLCHARACTERISTICS_*` and `IMAGE_SCN_
 | Method | Returns |
 |---|---|
 | `is_dll()` | `True` when `FILE_HEADER` has `IMAGE_FILE_DLL` set. |
-| `is_driver()` | `True` when the image imports a kernel module such as `ntoskrnl.exe`, or has a `PAGE` section and a native subsystem. Uses pefile's heuristic. |
+| `is_driver()` | `True` when the image imports a kernel module such as `ntoskrnl.exe`, or has imports, a `PAGE` section and a native subsystem. Uses pefile's heuristic. |
 | `is_exe()` | `True` when the image is marked executable and is neither a DLL nor a driver. |
 | `get_data(rva=0, length=None)` | Bytes at an RVA, read from the section that holds it, or from the headers or raw file when no section does. Raises `PEFormatError` when the RVA is past the end of the file. |
 | `get_offset_from_rva(rva)` | The file offset an RVA maps to. Raises `PEFormatError` like `get_data`. |
@@ -110,6 +120,20 @@ examples, and every `IMAGE_FILE_*`, `IMAGE_DLLCHARACTERISTICS_*` and `IMAGE_SCN_
 | `get_imphash(algorithm="md5")` | pefile's imphash: a hash of the lowercase `dll.function` import list, or `""` when nothing is imported. Ordinal imports from OLEAUT32, WS2_32 and WSOCK32 are named with pefile's tables, so the MD5 matches pefile's. Pass any `hashlib` name, such as `"sha256"`, for a different digest of the same input. |
 | `get_exphash(algorithm="md5")` | The same over the lowercase names of the named exports, or `""` when there are none. |
 | `get_rich_header_hash(algorithm="md5")` | A hash of `RICH_HEADER.clear_data`, or `""` when the file has no Rich header. |
+| `get_word_at_rva(rva)`, `get_dword_at_rva(rva)`, `get_qword_at_rva(rva)` | The little-endian 16, 32 or 64-bit integer at an RVA, or `None` when it can't be read or the RVA is negative. |
+| `get_word_from_offset(offset)`, `get_dword_from_offset(offset)`, `get_qword_from_offset(offset)` | The same at a file offset. |
+| `get_string_at_rva(rva, max_length=None)` | The bytes at an RVA up to the first NUL, at most `max_length` of them (1 MiB by default). `None` when the RVA is `None` or negative. |
+| `get_string_u_at_rva(rva, max_length=65536, encoding=None)` | The UTF-16 string at an RVA, as bytes in `encoding` (UTF-8 by default). Raises `PEFormatError` when the RVA can't be read. |
+| `get_physical_by_rva(rva)` | Like `get_offset_from_rva`, but `None` instead of an exception. |
+| `get_memory_mapped_image(max_virtual_address=0x10000000, ImageBase=None)` | The headers and sections laid out at their RVAs, with zeros between them. peoxide does not apply relocations, so an `ImageBase` other than the file's own raises `NotImplementedError`. |
+| `has_relocs()` | `True` when `DIRECTORY_ENTRY_BASERELOC` is not empty. |
+| `get_resources_strings()` | A list of every string in the RT_STRING tables. |
+| `generate_checksum()`, `verify_checksum()` | The checksum the file should have, and whether `OPTIONAL_HEADER.CheckSum` holds it. |
+| `normalize_import_va(va)` | The RVA of a virtual address inside the image. Any other value comes back unchanged. |
+| `dword_align(offset, base)` | `offset + base` rounded up to a multiple of 4, minus `base` rounded down to one. |
+| `get_word_from_data(data, offset)`, `get_dword_from_data(data, offset)`, `get_qword_from_data(data, offset)` | Item `offset` of `data`, read as an array of little-endian integers, or `None` when `data` is too short. |
+| `get_bytes_from_data(offset, data)`, `get_string_from_data(offset, data)` | `data` from `offset` to its end, or to the first NUL. |
+| `get_data_from_word(word)`, `get_data_from_dword(dword)`, `get_data_from_qword(word)` | The integer as 2, 4 or 8 little-endian bytes. |
 
 Sections have methods too:
 
@@ -129,7 +153,7 @@ Errors:
 
 | Situation | Exception |
 |---|---|
-| The data is not a valid PE file (truncated, corrupted, wrong magic) | `peoxide.PEFormatError` |
+| The headers can't be read as a PE file (truncated, corrupted, wrong magic) | `peoxide.PEFormatError` |
 | The path cannot be read | `OSError` (for example `FileNotFoundError`) |
 | Neither or both of `name` and `data` given | `TypeError` |
 
@@ -138,28 +162,29 @@ Errors:
 peoxide reports what is in the file. pefile adds a few conveniences and safety limits on top, so
 the two disagree in these cases:
 
-- **Ordinal imports from OLEAUT32 and WS2_32.** pefile looks up a name from its built-in table. peoxide leaves `name` as `None`, because the file contains only the ordinal.
+- **Ordinal imports from OLEAUT32, WS2_32 and WSOCK32.** pefile looks up a name from its built-in table. peoxide leaves `name` as `None`, because the file contains only the ordinal.
 - **Very large export tables.** pefile stops after 8192 ordinal-only exports and treats the rest as corrupt. Some real DLLs, such as `mfc100.dll`, export more than that, and peoxide returns all of them.
 - **Very long export names.** pefile truncates names longer than `MAX_SYMBOL_NAME_LENGTH`. peoxide returns the full name.
 - **`get_exphash()` on those two kinds of file.** It hashes the full export list, so it differs from pefile's wherever pefile capped the table or truncated a name.
 - **Files with no imports or exports.** pefile leaves `DIRECTORY_ENTRY_IMPORT` and `DIRECTORY_ENTRY_EXPORT` undefined. peoxide always defines them, as an empty list and an object with an empty `symbols` list, so loops work without a `hasattr` check.
-- **Section reads that start before the section.** `section.get_data(start)` with `start` below the section's address gives pefile a negative offset, which Python treats as counting from the end of the file. peoxide clamps it to the start of the file instead.
-- **Relocation entries.** They carry `type`, `rva` and `base_rva` but not pefile's per-entry `struct`. `DIRECTORY_ENTRY_BASERELOC` is an empty list, not undefined, when there are no relocations.
-- **No resource directory.** `DIRECTORY_ENTRY_RESOURCE` is `None`, not undefined, when the file has no readable resource directory.
+- **Section reads that start before the section.** `section.get_data(start)` with `start` far enough below the section's address gives pefile a negative offset, which Python treats as counting from the end of the file. peoxide clamps it to the start of the file instead.
+- **No delay imports, debug records, relocations, bound imports or exceptions.** Their `DIRECTORY_ENTRY_*` attributes are empty lists, not undefined, when the file has none.
+- **No resource, TLS or load config directory.** `DIRECTORY_ENTRY_RESOURCE`, `DIRECTORY_ENTRY_TLS` and `DIRECTORY_ENTRY_LOAD_CONFIG` are `None`, not undefined, when the file has no readable one.
 - **Version blocks whose offsets wrap past 4 GiB.** pefile aligns version offsets with a 32-bit mask, and on a crafted resource that wraps it can loop forever. peoxide stops reading that block instead.
 - **Scope.** peoxide cannot modify or write PE files.
 
 ## Correctness
 
-`tests/test_parity.py` compares every field above against pefile on a set of system binaries,
-both 64-bit and 32-bit. `scripts/parity_sweep.py` runs the same comparison over a whole folder,
-with the differences listed above normalized away:
+`tests/test_parity.py` and `tests/test_dropins.py` compare the fields and methods above against
+pefile on a set of system binaries, both 64-bit and 32-bit. `scripts/parity_sweep.py` runs a
+shorter version of that comparison over a whole folder, with the differences listed above
+normalized away:
 
 | Folder | Files | Match |
 |---|---:|---:|
-| `C:\Windows\System32` | 4,277 | 4,277 |
-| `C:\Windows\SysWOW64` (32-bit) | 2,734 | 2,734 |
-| `C:\Windows\System32\drivers` | 500 | 500 |
+| `C:\Windows\System32` | 4,275 | 4,275 |
+| `C:\Windows\SysWOW64` (32-bit) | 2,730 | 2,730 |
+| `C:\Windows\System32\drivers` | 493 | 493 |
 
 The sweep skipped 6 more SysWOW64 files because pefile could not parse them.
 `tests/test_errors.py` feeds peoxide empty, garbage, truncated and 2,000 randomly corrupted
@@ -169,11 +194,14 @@ files, and checks that every one either parses or raises `PEFormatError`.
 
 `scripts/benchmark.py` times each parser on the same in-memory bytes. The timer covers parsing
 and then reading every header, section, import and export back out, so a parser can't look fast
-by deferring work. Before timing, it checks that peoxide's results equal pefile's on every file.
+by deferring that work. Before timing, it checks that peoxide's results equal pefile's on every file.
 Garbage collection is disabled while timing, parser order is shuffled per file, one warm-up round
 is discarded, and the median round is reported. pefile is timed twice. Once it is limited to the
-work peoxide does (headers, sections, imports, delay imports, exports, debug, relocations and
-resources with their string tables and version info), and once it runs its default full parse.
+directories peoxide parses (imports, delay imports, bound imports, exports, exceptions, debug,
+relocations, TLS, load config and resources with their string tables and version info), and once
+it runs its default full parse. peoxide parses relocations, exceptions, bound imports and the load
+config on first access, which the timer does not reach, so both pefile times include work that
+the peoxide time does not.
 
 Results for the 75 DLLs in `C:\Windows\System32\wbem` (25 MB, 5 rounds, release build, one Windows 11 machine):
 
@@ -183,13 +211,16 @@ Results for the 75 DLLs in `C:\Windows\System32\wbem` (25 MB, 5 rounds, release 
 | pefile (same work as peoxide) | 1,003.7 ms | 13.383 ms | 40.1x |
 | pefile (default full parse) | 3,039.2 ms | 40.523 ms | 121.4x |
 
-The scoped row is the fair comparison. The full-parse row is what you get from a plain
-`pefile.PE(path)`, which also parses TLS, load config, bound imports and more.
-To reproduce, build in release mode first:
+These numbers are from an earlier version, which parsed relocations up front and did not parse
+exceptions, TLS, load config or bound imports. The scoped row left those four out too, so it is the
+fair comparison. The full-parse row is what you get from a plain `pefile.PE(path)`, which parses
+everything.
+To run the benchmark, build in release mode first:
 
 ```sh
+uv pip install pefile
 uv run maturin develop --uv --release
-uv run python scripts/benchmark.py C:\Windows\System32
+uv run python scripts/benchmark.py C:\Windows\System32\wbem 5
 ```
 
 ## Development
