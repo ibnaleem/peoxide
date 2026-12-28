@@ -93,7 +93,7 @@ fn bytes(py: Python<'_>, b: &[u8]) -> Py<PyBytes> {
 fn list<'py, T, C: IntoPyObject<'py>>(
     py: Python<'py>,
     items: &[T],
-    new: impl Fn(Python<'py>, &T) -> PyResult<C>,
+    mut new: impl FnMut(Python<'py>, &T) -> PyResult<C>,
 ) -> PyResult<Py<PyList>> {
     let objects = items
         .iter()

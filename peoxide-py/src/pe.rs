@@ -91,7 +91,7 @@ pub(crate) struct PE {
     resources: PyOnceLock<Option<Py<ResourceDirData>>>,
     load_config: PyOnceLock<Option<Py<LoadConfigData>>>,
     version: VersionLists,
-    /// Shared with the imports, which read their details from the file when asked.
+    /// Shared with the imports and exports, which read their details from the file when asked.
     pe: Arc<peoxide_core::Pe>,
     data: Py<PyBytes>,
 }
@@ -317,12 +317,13 @@ impl PE {
             .map(|l| l.clone_ref(py))
     }
 
-    /// The export directory, with an empty `symbols` list when the file exports nothing.
+    /// The export directory. `symbols` is empty when the file exports nothing, and `struct` and
+    /// `name` are `None` where pefile leaves the directory undefined.
     #[getter]
     fn DIRECTORY_ENTRY_EXPORT(&self, py: Python<'_>) -> PyResult<Py<ExportDirData>> {
         self.exports
             .get_or_try_init(py, || {
-                Py::new(py, ExportDirData::new(py, &self.pe.exports)?)
+                Py::new(py, ExportDirData::new(py, &self.pe, &self.data)?)
             })
             .map(|e| e.clone_ref(py))
     }

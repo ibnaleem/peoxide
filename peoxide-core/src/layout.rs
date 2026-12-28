@@ -225,6 +225,11 @@ pub static FUNCTION_OVERRIDE: Layout = layout!("IMAGE_FUNCTION_OVERRIDE_DYNAMIC_
 pub static BDD_RELOCATION: Layout =
     layout!("IMAGE_BDD_DYNAMIC_RELOCATION"; [2 Left] [2 Right] [4 Value]);
 
+pub static EXPORT_DIRECTORY: Layout = layout!("IMAGE_EXPORT_DIRECTORY";
+    [4 Characteristics] [4 TimeDateStamp] [2 MajorVersion] [2 MinorVersion] [4 Name] [4 Base]
+    [4 NumberOfFunctions] [4 NumberOfNames] [4 AddressOfFunctions] [4 AddressOfNames]
+    [4 AddressOfNameOrdinals]);
+
 pub static IMPORT_DESCRIPTOR: Layout = layout!("IMAGE_IMPORT_DESCRIPTOR";
     [4 OriginalFirstThunk | Characteristics] [4 TimeDateStamp] [4 ForwarderChain] [4 Name]
     [4 FirstThunk]);

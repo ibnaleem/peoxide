@@ -16,6 +16,7 @@ peoxide has not been released yet. Everything below is on `main`.
 - Address helpers: `get_data`, RVA and file offset conversion, section lookup and overlay detection.
 - Imports: `DIRECTORY_ENTRY_IMPORT`. Damaged tables, delay imports included, are read as far as pefile reads them: a name cut off by the end of the file is kept as far as it goes, an import with nothing left of its name is skipped, and the rest of its table is kept.
 - Exports: `DIRECTORY_ENTRY_EXPORT`, rebuilt from the raw export tables so ordinals and ordinal-only exports are kept. Damaged tables are read as far as pefile reads them: the name table ends at a name with characters pefile refuses or at one repeated more than ten times, and `address` is `None` for a function the table has no data for.
+- Export details: `struct` and `name` on the export directory, and `ordinal_offset`, `address_offset`, `name_offset` and `forwarder_offset` on every export with a name. The offsets are read from the file on access.
 - Hashes: `get_imphash()` and `get_exphash()`, MD5 by default with an `algorithm=` argument.
 - Delay imports: `DIRECTORY_ENTRY_DELAY_IMPORT`.
 - Import details: `struct` on every imported and delay-loaded DLL, and `struct_table`, `struct_iat`, `bound`, `hint_name_table_rva`, `name_offset`, `ordinal_offset`, `thunk_offset` and `thunk_rva` on every import. They are read from the file on access.

@@ -11,7 +11,7 @@ pub use exception::{
     UNW_FLAG_EHANDLER, UNW_FLAG_UHANDLER, UnwindBody, UnwindCode, UnwindInfo, UnwindOp,
 };
 mod exports;
-pub use exports::ExportSymbol;
+pub use exports::{ExportDirectory, ExportOffsets, ExportSymbol};
 mod headers;
 mod imphash;
 mod imports;
@@ -53,7 +53,8 @@ pub struct Pe {
     pub header_size: i64,
     pub imports: Vec<ImportDll>,
     pub delay_imports: Vec<ImportDll>,
-    pub exports: Vec<ExportSymbol>,
+    /// `None` where pefile leaves `DIRECTORY_ENTRY_EXPORT` undefined.
+    pub exports: Option<ExportDirectory>,
     pub debug: Vec<DebugDirectory>,
     pub rich_header: Option<RichHeader>,
     /// `None` where pefile leaves `DIRECTORY_ENTRY_RESOURCE` undefined.
@@ -145,7 +146,7 @@ pub fn parse(data: &[u8]) -> Result<Pe, Error> {
         section_header_offsets,
         imports: Vec::new(),
         delay_imports: Vec::new(),
-        exports: Vec::new(),
+        exports: None,
         debug: Vec::new(),
         resources: None,
         tls: None,
@@ -202,6 +203,7 @@ mod tests {
         let exports: Vec<_> = pe
             .exports
             .iter()
+            .flat_map(|directory| &directory.symbols)
             .map(|e| (e.name.as_deref(), e.ordinal, e.address))
             .collect();
         assert_eq!(
