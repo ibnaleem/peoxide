@@ -1,7 +1,7 @@
 """What pefile's Structure offers on every structure and section: its name, size, offsets and dumps."""
 
 import struct
-from functools import cache
+from functools import lru_cache
 from pathlib import Path
 
 import pefile
@@ -29,11 +29,12 @@ CALLS = {
 
 def structures(data):
     """Every (pefile, peoxide) pair of structures in the file."""
-    pairs = WALK.walk_bytes(data).visited.values()
-    return [(theirs, ours) for theirs, ours in pairs if isinstance(theirs, pefile.Structure)]
+    walk = WALK.walk_bytes(data)
+    assert not [gap for gap in walk.gaps if gap[0] == "refused"]
+    return [(theirs, ours) for theirs, ours in walk.visited.values() if isinstance(theirs, pefile.Structure)]
 
 
-@cache
+@lru_cache(maxsize=None)
 def fixture_structures(name):
     return structures((FIXTURES / name).read_bytes())
 
@@ -275,9 +276,7 @@ def test_structures_of_files_cut_short():
     for name in ("sample64.dll", "exceptions64.dll", "load_config64.dll", "bound_imports32.exe"):
         data = (FIXTURES / name).read_bytes()
         for size in range(0x200, len(data), max(len(data) // 25, 1)):
-            cut = data[:size]
-            if WALK.parse(pefile.PE, cut) is not None and WALK.parse(peoxide.PE, cut) is not None:
-                check(structures(cut))
+            check(structures(data[:size]))
 
 
 def test_structures_stay_read_only():
