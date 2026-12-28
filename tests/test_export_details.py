@@ -120,6 +120,13 @@ def test_forwarders():
     assert (by_ordinal.name, by_ordinal.forwarder) == (None, b"Alpha")
 
 
+def test_an_empty_forwarder_has_an_offset():
+    """The function's RVA is that of the NUL after the first name, inside the directory."""
+    nul = DIRECTORY + 40 + 4 + len(b"Alpha")
+    (symbol,) = assert_same_details(export_dll([(b"Alpha", 0)], [nul], size=0x100)).symbols
+    assert (symbol.forwarder, symbol.forwarder_offset) == (b"", nul - TO_FILE)
+
+
 def test_exports_by_ordinal_have_no_offsets():
     symbols = assert_same_details(export_dll([(b"Beta", 1)], functions(3))).symbols
     assert [s.ordinal for s in symbols] == [2, 1, 3]
