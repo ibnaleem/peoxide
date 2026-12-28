@@ -276,7 +276,7 @@ def test_structures_of_files_cut_short():
         data = (FIXTURES / name).read_bytes()
         for size in range(0x200, len(data), max(len(data) // 25, 1)):
             cut = data[:size]
-            if WALK.parse(pefile, cut) is not None and WALK.parse(peoxide, cut) is not None:
+            if WALK.parse(pefile.PE, cut) is not None and WALK.parse(peoxide.PE, cut) is not None:
                 check(structures(cut))
 
 
