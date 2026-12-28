@@ -23,7 +23,7 @@ peoxide has not been released yet. Everything below is on `main`.
 - Resources: `DIRECTORY_ENTRY_RESOURCE`, built on first access.
 - Strings: RT_STRING tables in the resource directory.
 - Version info: RT_VERSION decoded into `VS_VERSIONINFO`, `VS_FIXEDFILEINFO` and `FileInfo`.
-- Constants: pefile's module-level lookup tables, such as `peoxide.MACHINE_TYPE` and `peoxide.SUBLANG`.
+- Constants: pefile's module-level lookup tables, such as `peoxide.MACHINE_TYPE` and `peoxide.SUBLANG`, the `(name, value)` lists behind them, and its other module-level data: signatures, magic numbers, `MAX_*` limits, `UWOP_*` codes, `allowed_filename`, `allowed_function_name`, `STRUCT_SIZEOF_TYPES` and `fast_load`.
 - Input: `PE(data=...)` accepts in-memory bytes.
 - Errors: malformed or truncated input raises `PEFormatError`.
 - CI: clippy and tests on Windows, plus wheel builds for Linux, musllinux, Windows and macOS x86_64.

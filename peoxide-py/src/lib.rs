@@ -119,30 +119,45 @@ fn peoxide(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_constants(m)
 }
 
-/// pefile's module-level lookup tables, built as pefile builds them so that keys, values and
-/// insertion order match.
+/// pefile's module-level constants, built as pefile builds them so that keys, values and
+/// insertion order match. Each lookup table shares its names and values with the tuples of
+/// the list it comes from.
 fn add_constants(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
-    for &(attribute, pairs) in constants::TWO_WAY {
+    for &(attribute, source_list, pairs) in constants::TWO_WAY {
+        let pairs = PyList::new(py, pairs)?;
         // pefile's `two_way_dict`: every value to its last name, then every name to its value.
         let dict = PyDict::new(py);
-        for &(name, value) in pairs {
-            dict.set_item(value, name)?;
+        for pair in &pairs {
+            dict.set_item(pair.get_item(1)?, pair.get_item(0)?)?;
         }
-        for &(name, value) in pairs {
-            dict.set_item(name, value)?;
-        }
+        dict.call_method1("update", (&pairs,))?;
         m.add(attribute, dict)?;
+        m.add(source_list, pairs)?;
     }
+    let pairs = PyList::new(py, constants::SUBLANG)?;
     let sublang = PyDict::new(py);
-    for &(name, value) in constants::SUBLANG {
-        sublang.set_item(name, value)?;
-    }
-    for &(name, value) in constants::SUBLANG {
-        match sublang.get_item(value)? {
+    sublang.call_method1("update", (&pairs,))?;
+    for pair in &pairs {
+        let (name, value) = (pair.get_item(0)?, pair.get_item(1)?);
+        match sublang.get_item(&value)? {
             Some(names) => names.cast_into::<PyList>()?.append(name)?,
             None => sublang.set_item(value, PyList::new(py, [name])?)?,
         }
     }
-    m.add("SUBLANG", sublang)
+    m.add("SUBLANG", sublang)?;
+    m.add("sublang", pairs)?;
+    for &(name, value) in constants::INTS {
+        m.add(name, value)?;
+    }
+    for &(name, value) in constants::BYTES {
+        m.add(name, PyBytes::new(py, value))?;
+    }
+    let sizes = PyDict::new(py);
+    for &(name, size) in constants::STRUCT_SIZEOF_TYPES {
+        sizes.set_item(name, size)?;
+    }
+    m.add("STRUCT_SIZEOF_TYPES", sizes)?;
+    // pefile's default for the `fast_load` argument, which `PE` accepts and ignores.
+    m.add("fast_load", false)
 }
