@@ -64,7 +64,8 @@ pub struct ImportDll {
     pub imports: Vec<ImportSymbol>,
 }
 
-/// Exactly one of `name` (with `hint`) or `ordinal` is set.
+/// Exactly one of `name` or `ordinal` is set. `hint` comes with `name`, but is `None` where the
+/// file holds fewer than its two bytes.
 pub struct ImportSymbol {
     pub name: Option<Vec<u8>>,
     pub hint: Option<u16>,
