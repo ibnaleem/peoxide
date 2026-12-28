@@ -2,6 +2,7 @@
 
 import importlib.util
 import struct
+import time
 from pathlib import Path
 
 import pefile
@@ -193,3 +194,19 @@ def test_keeps_more_than_120_ordinals_of_one_function():
     data = export_dll([], [FUNCTION] * 200)
     assert len(exports(pefile.PE(data=data))) == 120
     assert len(exports(peoxide.PE(data=data))) == 200
+
+
+@pytest.mark.parametrize("forwarded", [False, True], ids=["names", "forwarders"])
+def test_entries_sharing_one_long_string_stay_small(forwarded):
+    """Copied whole, the string would take 60,000 entries x 1 MB."""
+    text, count = b"A" * 1_000_000, 60_000
+    start = DIRECTORY + 40 + 4 * count
+    if forwarded:
+        data = export_dll([(text, 0)], [start + i for i in range(count)], size=UNMAPPED)
+    else:
+        names = [(text, 0)] + [(start + i, i) for i in range(1, count)]
+        data = export_dll(names, functions(count))
+    began = time.perf_counter()
+    symbols = exports(peoxide.PE(data=data))
+    assert time.perf_counter() - began < 5
+    assert sum(len(name or b"") + len(forwarder or b"") for name, _, _, forwarder in symbols) < 20_000_000

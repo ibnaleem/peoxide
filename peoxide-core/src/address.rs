@@ -308,16 +308,24 @@ impl Pe {
     /// pefile's `get_string_at_rva`: the bytes at `rva` up to the first NUL, at most
     /// `max_length` of them. An RVA outside every section is read as a file offset.
     pub fn string_at_rva<'a>(&self, data: &'a [u8], rva: i64, max_length: i64) -> &'a [u8] {
+        until_nul(self.string_window(data, rva, max_length))
+    }
+
+    /// The bytes `string_at_rva` looks for a NUL in.
+    pub(crate) fn string_window<'a>(&self, data: &'a [u8], rva: i64, max_length: i64) -> &'a [u8] {
         let range = match self.section_by_rva(rva) {
             Some(i) => {
                 self.layouts[i].data_range(&self.sections[i], Some(rva), Some(max_length), false)
             }
             None => (rva, rva.saturating_add(max_length)),
         };
-        let bytes = &data[clamp(range, data.len())];
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        &bytes[..end]
+        &data[clamp(range, data.len())]
     }
+}
+
+pub(crate) fn until_nul(bytes: &[u8]) -> &[u8] {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    &bytes[..end]
 }
 
 /// pefile's `get_{word,dword,qword}_from_offset`: the little-endian integer of `size` bytes

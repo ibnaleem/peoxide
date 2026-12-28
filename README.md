@@ -168,9 +168,10 @@ peoxide reports what is in the file. pefile adds a few conveniences and safety l
 the two disagree in these cases:
 
 - **Ordinal imports from OLEAUT32, WS2_32 and WSOCK32.** pefile looks up a name from its built-in table. peoxide leaves `name` as `None`, because the file contains only the ordinal.
-- **Very large export tables.** pefile stops after 8192 ordinal-only exports and treats the rest as corrupt. Some real DLLs, such as `mfc100.dll`, export more than that, and peoxide returns all of them.
-- **Very long export names.** pefile truncates names longer than `MAX_SYMBOL_NAME_LENGTH`. peoxide returns the full name.
+- **Very large export tables.** pefile stops after 8192 ordinal-only exports, or after 120 of them that share one address, and treats the rest as corrupt. Some real DLLs, such as `mfc100.dll`, export more than that, and peoxide returns all of them.
+- **Very long export names.** pefile truncates names longer than `MAX_SYMBOL_NAME_LENGTH`. peoxide returns the full name, and so does not count long names that differ only past that length as repeats.
 - **`get_exphash()` on those two kinds of file.** It hashes the full export list, so it differs from pefile's wherever pefile capped the table or truncated a name.
+- **Export entries that share long strings.** In a crafted file, thousands of names or forwarders can point into one long string, which pefile copies for each. peoxide limits the bytes it copies in all, then cuts strings at 512 bytes, and then stops. No valid file reaches the limit.
 - **Files with no imports or exports.** pefile leaves `DIRECTORY_ENTRY_IMPORT` and `DIRECTORY_ENTRY_EXPORT` undefined. peoxide always defines them, as an empty list and an object with an empty `symbols` list, so loops work without a `hasattr` check.
 - **Section reads that start before the section.** `section.get_data(start)` with `start` far enough below the section's address gives pefile a negative offset, which Python treats as counting from the end of the file. peoxide clamps it to the start of the file instead.
 - **No delay imports, debug records, relocations, bound imports or exceptions.** Their `DIRECTORY_ENTRY_*` attributes are empty lists, not undefined, when the file has none.

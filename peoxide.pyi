@@ -345,7 +345,7 @@ class _ImportDescData:
 class _ExportData:
     name: bytes | None
     ordinal: int
-    address: int
+    address: int | None
     forwarder: bytes | None
 
 @final
