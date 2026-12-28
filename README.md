@@ -176,7 +176,7 @@ the two disagree in these cases:
 - **No delay imports, debug records, relocations, bound imports or exceptions.** Their `DIRECTORY_ENTRY_*` attributes are empty lists, not undefined, when the file has none.
 - **No resource, TLS or load config directory.** `DIRECTORY_ENTRY_RESOURCE`, `DIRECTORY_ENTRY_TLS` and `DIRECTORY_ENTRY_LOAD_CONFIG` are `None`, not undefined, when the file has no readable one.
 - **Version blocks whose offsets wrap past 4 GiB.** pefile aligns version offsets with a 32-bit mask, and on a crafted resource that wraps it can loop forever. peoxide stops reading that block instead.
-- **Assigning to a module constant.** pefile reads settings such as `pefile.fast_load` and `pefile.MAX_IMPORT_SYMBOLS` each time it parses a file. peoxide has the same names with the same values, but never reads them, so `peoxide.fast_load = True` or a higher `peoxide.MAX_IMPORT_SYMBOLS` does not change parsing. `MAX_SECTIONS`, `MAX_SYMBOL_EXPORT_COUNT` and `MAX_SYMBOL_NAME_LENGTH` are pefile's limits only. peoxide does not stop at them.
+- **Assigning to a module constant.** pefile reads settings such as `pefile.fast_load` and `pefile.MAX_IMPORT_SYMBOLS` each time it parses a file. peoxide has the same names with the same values, but never reads them, so `peoxide.fast_load = True` or a higher `peoxide.MAX_IMPORT_SYMBOLS` does not change parsing. `MAX_SYMBOL_EXPORT_COUNT` and `MAX_SYMBOL_NAME_LENGTH` are pefile's limits only. peoxide does not stop at them.
 - **Scope.** peoxide cannot modify or write PE files.
 
 ## Correctness

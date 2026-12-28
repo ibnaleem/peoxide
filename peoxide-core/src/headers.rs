@@ -13,8 +13,6 @@ const DOS_HEADER_SIZE: usize = 64;
 const NT_SIGNATURE_SIZE: usize = 4;
 const FILE_HEADER_SIZE: usize = 20;
 const MAX_DATA_DIRECTORIES: usize = 16;
-/// pefile's `MAX_SECTIONS`, which decides only whether a truncated entry matters. peoxide
-/// returns every section.
 const MAX_SECTIONS: usize = 0x800;
 const MAX_VIRTUAL_EXTENT: u32 = 0x1000_0000;
 
@@ -270,24 +268,23 @@ fn data_directories(data: &[u8], offset: usize, count: u32) -> Vec<DataDirectory
         .collect()
 }
 
-/// The section table in file order, up to the end of the file.
+/// The section table in file order, up to the entry pefile stops at or the end of the file.
 pub(crate) fn sections(data: &[u8], headers: &Headers) -> Result<Vec<Section>, Error> {
     let table = data
         .get(headers.section_table_offset()..)
         .unwrap_or_default();
-    let count = headers.file_header.number_of_sections as usize;
+    let count = usize::from(headers.file_header.number_of_sections).min(MAX_SECTIONS);
     let (entries, truncated) = table.as_chunks::<SIZEOF_SECTION_TABLE>();
-    let sections: Vec<Section> = entries.iter().take(count).map(|e| section(e)).collect();
+    let sections: Vec<Section> = entries
+        .iter()
+        .take(count)
+        .map(|e| section(e))
+        .take_while(|s| !ends_section_table(s, &headers.optional_header, data.len()))
+        .collect();
     // pefile refuses a file that ends inside an entry, unless it stopped reading before it.
-    if !truncated.is_empty() && entries.len() < count {
-        let header = &headers.optional_header;
-        let stopped = sections.len() >= MAX_SECTIONS
-            || sections
-                .iter()
-                .any(|s| ends_section_table(s, header, data.len()));
-        if !stopped {
-            return Err(malformed("section header is truncated"));
-        }
+    let reached_the_end = sections.len() == entries.len() && entries.len() < count;
+    if reached_the_end && !truncated.is_empty() {
+        return Err(malformed("section header is truncated"));
     }
     Ok(sections)
 }
@@ -309,8 +306,8 @@ fn section(entry: &[u8]) -> Section {
     }
 }
 
-/// Whether pefile reads no entry after this one: it is all zeros, or has three of the five
-/// faults below.
+/// Whether pefile stops at this entry and leaves it out: it is all zeros, or has three of the
+/// five faults below.
 fn ends_section_table(section: &Section, header: &OptionalHeader, file_size: usize) -> bool {
     let file_size = file_size as u64;
     let raw_pointer = section.pointer_to_raw_data;

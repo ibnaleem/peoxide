@@ -11,7 +11,7 @@ peoxide has not been released yet. Everything below is on `main`.
 ### Added
 
 - Headers: every DOS, FILE and OPTIONAL header field, `DATA_DIRECTORY`, flag booleans, and `is_exe()`, `is_dll()` and `is_driver()`.
-- Sections: section parsing with `get_data`, `get_entropy`, hashes and `contains_*` helpers.
+- Sections: section parsing with `get_data`, `get_entropy`, hashes and `contains_*` helpers. The list ends where pefile's does: before a section header that is all zeros or has three faults, and after 2,048 sections.
 - Address helpers: `get_data`, RVA and file offset conversion, section lookup and overlay detection.
 - Imports: `DIRECTORY_ENTRY_IMPORT`.
 - Exports: `DIRECTORY_ENTRY_EXPORT`, rebuilt from the raw export tables so ordinals and ordinal-only exports are kept.
