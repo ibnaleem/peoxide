@@ -82,6 +82,16 @@ def describe(value):
     return f"{text[:40]}... ({len(text)} characters, crc32 {zlib.crc32(text.encode()):08x})"
 
 
+def typed(value):
+    """The value with the type of every part and the order of dicts, so that `1 == 1.0` or a
+    reordering cannot pass."""
+    if isinstance(value, dict):
+        return dict, [(typed(k), typed(v)) for k, v in value.items()]
+    if isinstance(value, (list, tuple)):
+        return type(value), [typed(v) for v in value]
+    return type(value), value
+
+
 class Walk:
     """The gaps found so far, as (kind, path, detail). List indexes are left out of paths."""
 
@@ -89,7 +99,7 @@ class Walk:
         self.gaps = []
         self.present = set()  # paths peoxide has
         self.compared = 0
-        self.visited = {}  # id -> object; holding the object keeps its id from being reused
+        self.visited = {}  # ids of a compared pair -> the pair; holding it keeps the ids from being reused
 
     def gap(self, kind, path, theirs, ours):
         self.gaps.append((kind, path, f"pefile {describe(theirs)} peoxide {describe(ours)}"))
@@ -110,12 +120,12 @@ class Walk:
                 self.gap("value", path, theirs, ours)
         elif isinstance(theirs, dict):
             self.compared += 1
-            if not isinstance(ours, dict) or list(theirs.items()) != list(ours.items()):
+            if typed(theirs) != typed(ours):
                 self.gap("value", path, theirs, ours)
         elif isinstance(theirs, (list, tuple)):
             self.compare_items(theirs, ours, path)
-        elif id(theirs) not in self.visited:
-            self.visited[id(theirs)] = theirs
+        elif (id(theirs), id(ours)) not in self.visited:
+            self.visited[id(theirs), id(ours)] = theirs, ours
             self.compare_object(theirs, ours, path)
 
     def compare_items(self, theirs, ours, path):
@@ -236,7 +246,8 @@ def main():
     text = GAP_LIST.read_text(encoding="ascii")
     if args.prune:
         text = prune(text, found)
-        GAP_LIST.write_text(text, encoding="ascii", newline="\n")
+        with GAP_LIST.open("w", encoding="ascii", newline="\n") as file:
+            file.write(text)
     sections = listed_lines(text)
     compared = sum(count for _, _, count in walks.values())
     print(
