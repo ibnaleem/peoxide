@@ -10,6 +10,18 @@ import peoxide
 
 KERNEL32 = Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "kernel32.dll"
 needs_kernel32 = pytest.mark.skipif(not KERNEL32.exists(), reason="needs kernel32.dll")
+SAMPLE = Path(__file__).parent / "fixtures" / "sample64.dll"
+each_file = pytest.mark.parametrize(
+    "path", [SAMPLE, pytest.param(KERNEL32, marks=needs_kernel32)], ids=["sample64", "kernel32"]
+)
+
+
+def lengths(sample, kernel32):
+    """`path, length` cases. The files differ in size, so each has its own lengths."""
+    cases = [pytest.param(SAMPLE, n, id=f"sample64-{n:#x}") for n in sample]
+    return cases + [
+        pytest.param(KERNEL32, n, id=f"kernel32-{n:#x}", marks=needs_kernel32) for n in kernel32
+    ]
 
 
 @pytest.mark.parametrize("data", [b"", b"MZ", b"not a pe file", b"\x00" * 4096])
@@ -29,26 +41,26 @@ def test_needs_exactly_one_source(kwargs):
         peoxide.PE(**kwargs)
 
 
-@needs_kernel32
-def test_name_and_data_agree():
-    by_path = peoxide.PE(str(KERNEL32))
-    by_data = peoxide.PE(data=KERNEL32.read_bytes())
+@each_file
+def test_name_and_data_agree(path):
+    by_path = peoxide.PE(str(path))
+    by_data = peoxide.PE(data=path.read_bytes())
     assert by_path.OPTIONAL_HEADER.CheckSum == by_data.OPTIONAL_HEADER.CheckSum
 
 
-@needs_kernel32
-@pytest.mark.parametrize("length", [2, 0x40, 0x100, 0x200])
-def test_truncated_file_raises(length):
+@pytest.mark.parametrize(
+    "path, length", lengths([2, 0x40, 0x100], [2, 0x40, 0x100, 0x200])
+)
+def test_truncated_file_raises(path, length):
     with pytest.raises(peoxide.PEFormatError):
-        peoxide.PE(data=KERNEL32.read_bytes()[:length])
+        peoxide.PE(data=path.read_bytes()[:length])
 
 
-@needs_kernel32
-@pytest.mark.parametrize("length", [0x400, 0x1000, 0x10000])
-def test_file_cut_inside_its_sections_parses_like_pefile(length):
+@pytest.mark.parametrize("path, length", lengths([0x400, 0x800], [0x400, 0x1000, 0x10000]))
+def test_file_cut_inside_its_sections_parses_like_pefile(path, length):
     import pefile
 
-    data = KERNEL32.read_bytes()[:length]
+    data = path.read_bytes()[:length]
     ours, theirs = peoxide.PE(data=data), pefile.PE(data=data)
     assert len(ours.sections) == len(theirs.sections)
     expected = getattr(theirs, "DIRECTORY_ENTRY_IMPORT", [])
@@ -59,11 +71,11 @@ I64_MAX = 2**63 - 1
 I64_MIN = -(2**63)
 
 
-@needs_kernel32
-def test_extreme_lengths_read_to_the_end_like_pefile():
+@each_file
+def test_extreme_lengths_read_to_the_end_like_pefile(path):
     import pefile
 
-    data = KERNEL32.read_bytes()
+    data = path.read_bytes()
     ours, theirs = peoxide.PE(data=data), pefile.PE(data=data)
     text, ref_text = ours.sections[0], theirs.sections[0]
     assert ours.get_data(text.VirtualAddress, I64_MAX) == theirs.get_data(
@@ -73,10 +85,10 @@ def test_extreme_lengths_read_to_the_end_like_pefile():
     assert ours.get_data(0x40, I64_MAX) == theirs.get_data(0x40, I64_MAX)
 
 
-@needs_kernel32
+@each_file
 @pytest.mark.parametrize("value", [I64_MAX, I64_MIN])
-def test_extreme_addresses_never_panic(value):
-    pe = peoxide.PE(data=KERNEL32.read_bytes())
+def test_extreme_addresses_never_panic(path, value):
+    pe = peoxide.PE(data=path.read_bytes())
     section = pe.sections[0]
     section.get_data(value, I64_MAX)
     section.get_data(value, None, True)

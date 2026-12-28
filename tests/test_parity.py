@@ -24,6 +24,8 @@ SYSTEM = [
 ]
 SYSTEM = [p for p in SYSTEM if p.exists()]
 CORPUS = SYSTEM + sorted(p for p in (Path(__file__).parent / "fixtures").iterdir() if p.is_file())
+# A file with exports, resources and version info: kernel32.dll, or a fixture off Windows.
+SAMPLE = (SYSTEM + [Path(__file__).parent / "fixtures" / "sample64.dll"])[0]
 
 DOS_FIELDS = [
     "e_magic",
@@ -99,7 +101,8 @@ SECTION_FIELDS = [
     "Characteristics",
 ]
 
-pytestmark = pytest.mark.skipif(not SYSTEM, reason="needs Windows system binaries")
+# For tests of something that no file in tests/fixtures has.
+needs_system = pytest.mark.skipif(not SYSTEM, reason="needs Windows system binaries")
 
 
 @pytest.fixture(params=CORPUS, ids=lambda p: f"{p.parent.name}/{p.name}", scope="module")
@@ -291,7 +294,7 @@ def test_overlay(pair):
 
 
 def test_appended_data_is_overlay():
-    data = CORPUS[0].read_bytes() + b"appended overlay"
+    data = SAMPLE.read_bytes() + b"appended overlay"
     ours, theirs = peoxide.PE(data=data), pefile.PE(data=data)
     assert ours.get_overlay() == theirs.get_overlay()
     assert ours.get_overlay().endswith(b"appended overlay")
@@ -304,7 +307,7 @@ def test_imphash_and_exphash(pair):
 
 
 def test_hash_algorithm_is_selectable():
-    pe = peoxide.PE(str(CORPUS[0]))
+    pe = peoxide.PE(str(SAMPLE))
     assert len(pe.get_imphash("sha256")) == 64
     assert pe.get_imphash("sha256") != pe.get_imphash()
     assert len(pe.get_exphash("sha256")) == 64
@@ -348,6 +351,7 @@ def test_delay_imports(pair):
     assert import_entries(ours.DIRECTORY_ENTRY_DELAY_IMPORT) == import_entries(expected)
 
 
+@needs_system
 def test_corpus_has_delay_imports():
     assert any(peoxide.PE(str(p)).DIRECTORY_ENTRY_DELAY_IMPORT for p in CORPUS)
 
@@ -442,6 +446,7 @@ def test_rich_header(pair):
         assert ours.get_rich_header_hash(algorithm) == theirs.get_rich_header_hash(algorithm)
 
 
+@needs_system
 def test_corpus_has_rich_headers():
     assert any(peoxide.PE(str(p)).RICH_HEADER for p in CORPUS)
 
@@ -645,6 +650,7 @@ def test_tls(pair):
     assert tls(ours) == tls(theirs)
 
 
+@needs_system
 def test_corpus_has_tls():
     system = [peoxide.PE(str(p)) for p in SYSTEM]
     assert {pe.OPTIONAL_HEADER.Magic for pe in system if tls(pe)} == {0x10B, 0x20B}
@@ -691,11 +697,12 @@ def test_corpus_has_string_tables():
             has_strings(e.directory) for e in directory.entries if hasattr(e, "directory")
         )
 
-    assert any(has_strings(peoxide.PE(str(p)).DIRECTORY_ENTRY_RESOURCE) for p in CORPUS)
+    roots = [peoxide.PE(str(p)).DIRECTORY_ENTRY_RESOURCE for p in CORPUS]
+    assert any(has_strings(root) for root in roots if root is not None)
 
 
 def test_self_referencing_resource_directory_stops_like_pefile():
-    data = bytearray(CORPUS[0].read_bytes())
+    data = bytearray(SAMPLE.read_bytes())
     pe = peoxide.PE(data=bytes(data))
     first_entry = pe.get_offset_from_rva(pe.OPTIONAL_HEADER.DATA_DIRECTORY[2].VirtualAddress + 16)
     data[first_entry + 4 : first_entry + 8] = (0x80000000).to_bytes(4, "little")
@@ -705,7 +712,7 @@ def test_self_referencing_resource_directory_stops_like_pefile():
 
 
 def test_resource_entries_have_directory_or_data():
-    root = peoxide.PE(str(CORPUS[0])).DIRECTORY_ENTRY_RESOURCE
+    root = peoxide.PE(str(SAMPLE)).DIRECTORY_ENTRY_RESOURCE
     entry = root.entries[0]
     assert hasattr(entry, "directory") and not hasattr(entry, "data")
     leaf = entry.directory.entries[0].directory.entries[0]
@@ -758,7 +765,7 @@ def test_corpus_has_version_strings_and_vars():
 
 
 def test_missing_version_info_raises_like_pefile():
-    data = bytearray(CORPUS[0].read_bytes())
+    data = bytearray(SAMPLE.read_bytes())
     pe = peoxide.PE(data=bytes(data))
     version = next(e for e in pe.DIRECTORY_ENTRY_RESOURCE.entries if e.id == 16)
     leaf = version.directory.entries[0].directory.entries[0].data.struct
@@ -834,6 +841,7 @@ def test_corpus_has_dynamic_relocations():
 KERNEL_IMAGES = [WINDIR / "System32" / name for name in ("ntoskrnl.exe", "win32kfull.sys")]
 
 
+@needs_system
 @pytest.mark.parametrize("path", [p for p in KERNEL_IMAGES if p.exists()], ids=lambda p: p.name)
 def test_kernel_dynamic_relocations(path):
     """Kernel images hold the most dynamic relocations, often in the bitfield formats."""
