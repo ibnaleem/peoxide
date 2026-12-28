@@ -91,16 +91,24 @@ READABLE = {
 def long_section_table(count):
     """`count` copies of .text's section header, then one byte of another."""
     head = patched(PE64[:SECTION_TABLE_64], (NUMBER_OF_SECTIONS, "H", 0xFFFF))
-    return head + PE64[SECTION_TABLE_64 : SECTION_TABLE_64 + 40] * count + b""
+    return head + PE64[SECTION_TABLE_64 : SECTION_TABLE_64 + 40] * count + b"\1"
 
 
-# pefile stops reading the section table before the entry the file ends in.
-STOPS_BEFORE_THE_END = {
-    "at a zero section header": patched(PE64, (NUMBER_OF_SECTIONS, "H", 0xFFFF))[: SECTION_TABLE_END_64 + 41],
-    "at a section header with three faults": patched(
+ZERO_FIRST_SECTION = patched(PE64, (SECTION_TABLE_64, "40s", b""))
+
+# pefile leaves out the section header it stops at, and every one after it.
+STOPS_EARLY = {
+    "at a zero section header before the end": patched(PE64, (NUMBER_OF_SECTIONS, "H", 0xFFFF))[
+        : SECTION_TABLE_END_64 + 41
+    ],
+    "at a section header with three faults before the end": patched(
         PE64[: SECTION_TABLE_END_64 - 1], (SECTION_TABLE_64 + 48, "I", 0x10000001)
     ),
-    "at 2,048 sections": long_section_table(2048),
+    "at 2,048 sections before the end": long_section_table(2048),
+    "at 2,048 of 3,000 sections": long_section_table(3000),
+    "at a zero first section header": ZERO_FIRST_SECTION,
+    "at a zero first section header before the end": ZERO_FIRST_SECTION[: SECTION_TABLE_64 + 41],
+    "at a zero second section header": patched(PE64, (SECTION_TABLE_64 + 40, "40s", b"")),
 }
 
 UNREADABLE = {
@@ -120,8 +128,7 @@ UNREADABLE = {
 }
 
 
-@pytest.mark.parametrize("data", READABLE.values(), ids=READABLE)
-def test_reads_damaged_headers_like_pefile(data):
+def assert_no_new_gaps(data):
     theirs = pefile.PE(data=data)
     peoxide.PE(data=data)
     walk = WALK.walk_bytes(data)
@@ -133,9 +140,28 @@ def test_reads_damaged_headers_like_pefile(data):
     assert gaps == set()
 
 
-@pytest.mark.parametrize("data", STOPS_BEFORE_THE_END.values(), ids=STOPS_BEFORE_THE_END)
-def test_accepts_a_truncated_section_table_where_pefile_does(data):
-    assert pefile.PE(data=data).OPTIONAL_HEADER.Magic == peoxide.PE(data=data).OPTIONAL_HEADER.Magic
+@pytest.mark.parametrize("data", READABLE.values(), ids=READABLE)
+def test_reads_damaged_headers_like_pefile(data):
+    assert_no_new_gaps(data)
+
+
+@pytest.mark.parametrize("data", STOPS_EARLY.values(), ids=STOPS_EARLY)
+def test_stops_reading_sections_where_pefile_does(data):
+    assert peoxide.PE(data=data).get_data(0) == pefile.PE(data=data).get_data(0)
+    assert_no_new_gaps(data)
+
+
+@pytest.mark.parametrize("raw_pointer", [0x600, 0x601, len(PE64), 0x7FFFFE00, 0x7FFFFE01])
+def test_stops_at_a_section_header_with_as_many_faults_as_pefile(raw_pointer):
+    second = SECTION_TABLE_64 + 40
+    for raw_size in (0, len(PE64) - 0x600, len(PE64)):
+        for virtual_size in (0x10000000, 0x10000001):
+            for address in (0x2000, 0x10000FFF, 0x10001000):
+                fields = (virtual_size, address, raw_size, raw_pointer)
+                data = patched(PE64, *((second + 8 + 4 * i, "I", v) for i, v in enumerate(fields)))
+                theirs, ours = pefile.PE(data=data), peoxide.PE(data=data)
+                assert [s.Name for s in ours.sections] == [s.Name for s in theirs.sections], fields
+                assert ours.get_data(0) == theirs.get_data(0), fields
 
 
 @pytest.mark.parametrize("data", UNREADABLE.values(), ids=UNREADABLE)
