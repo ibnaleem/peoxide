@@ -25,7 +25,7 @@ peoxide has not been released yet. Everything below is on `main`.
 - Version info: RT_VERSION decoded into `VS_VERSIONINFO`, `VS_FIXEDFILEINFO` and `FileInfo`.
 - Constants: pefile's module-level lookup tables, such as `peoxide.MACHINE_TYPE` and `peoxide.SUBLANG`, the `(name, value)` lists behind them, and its other module-level data: signatures, magic numbers, `MAX_*` limits, `UWOP_*` codes, `allowed_filename`, `allowed_function_name`, `STRUCT_SIZEOF_TYPES` and `fast_load`.
 - Input: `PE(data=...)` accepts in-memory bytes.
-- Errors: malformed or truncated input raises `PEFormatError`.
+- Errors: a file whose headers pefile refuses raises `PEFormatError`. One with a damaged Rich header, an unknown optional header magic (`PE_TYPE` is then `None`), more than 16 data directories, a section name such as `/nope`, or an optional header or section table cut off by the end of the file parses wherever it does in pefile.
 - CI: clippy and tests on Windows, the fixture-based Rust and Python tests on Linux, plus wheel builds for Linux, musllinux, Windows and macOS x86_64.
 
 [Unreleased]: https://github.com/ibnaleem/peoxide/commits/main

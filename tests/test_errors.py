@@ -49,7 +49,7 @@ def test_name_and_data_agree(path):
 
 
 @pytest.mark.parametrize(
-    "path, length", lengths([2, 0x40, 0x100], [2, 0x40, 0x100, 0x200])
+    "path, length", lengths([2, 0x40, 0x90], [2, 0x40, 0x100])
 )
 def test_truncated_file_raises(path, length):
     with pytest.raises(peoxide.PEFormatError):

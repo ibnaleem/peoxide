@@ -36,8 +36,6 @@ pub use rich::RichHeader;
 pub use version::{BlockHeader, FileInfo, FixedFileInfo, StringTable, Var, Version, VersionInfo};
 
 use goblin::pe::export::ExportDirectoryTable;
-use goblin::pe::header::{Header, SIZEOF_COFF_HEADER, SIZEOF_PE_MAGIC};
-use goblin::pe::optional_header::{MAGIC_32, MAGIC_64};
 use goblin::pe::options::ParseOptions;
 use goblin::pe::{characteristic, subsystem};
 
@@ -129,17 +127,15 @@ impl Pe {
 }
 
 pub fn parse(data: &[u8]) -> Result<Pe, Error> {
-    let opts = ParseOptions::default();
-    let header = Header::parse(data)?;
-    let tables = Tables::read(data, &header)?;
-    let headers = headers::from_goblin(&header)?;
+    let headers = headers::parse(data)?;
+    let section_table = headers::sections(data, &headers)?;
     let optional_header_offset = headers.dos_header.e_lfanew as usize + 24;
-    let mut sections = tables.sections.clone();
+    let mut sections = section_table.clone();
     // pefile orders sections by VirtualAddress, not by section-table position.
     sections.sort_by_key(|s| s.virtual_address);
     let mut pe = Pe {
         layouts: address::section_layouts(&sections, &headers, data.len()),
-        header_size: address::header_size(&headers, &sections),
+        header_size: address::header_size(&headers, &sections, data.len()),
         file_size: data.len(),
         headers,
         sections,
@@ -153,8 +149,9 @@ pub fn parse(data: &[u8]) -> Result<Pe, Error> {
         version: Version::default(),
     };
     // These directories are read through RVAs, which need the section layouts above.
-    if let Some(table) = tables.export_table {
-        pe.exports = exports(&pe, data, &tables.sections, table, &opts);
+    let export_table = pe.headers.optional_header.data_directory.first().copied();
+    if let Some(table) = export_table.filter(|&table| table != DataDirectory::default()) {
+        pe.exports = exports(&pe, data, &section_table, table, &ParseOptions::default());
     }
     (pe.imports, pe.delay_imports) = pe.parse_import_directories(data);
     pe.debug = pe.parse_debug_directory(data);
@@ -169,41 +166,6 @@ fn iat_slot_address(image_base: u64, iat_rva: u64, index: usize, thunk_size: usi
     image_base
         .saturating_add(iat_rva)
         .saturating_add((index as u64).saturating_mul(thunk_size as u64))
-}
-
-/// The tables peoxide takes from goblin. `goblin::pe::PE::parse` reads these and then also
-/// parses the import table, resolves every export into a list of its own and parses the
-/// debug, exception, relocation, load-config and CLR directories. peoxide rebuilds or
-/// reparses all of that, so it asks goblin for the raw tables only.
-struct Tables {
-    sections: Vec<Section>,
-    export_table: Option<DataDirectory>,
-}
-
-impl Tables {
-    /// Follows the start of `PE::parse_with_opts` but skips its import-directory checks. pefile
-    /// reads the import table wherever it lies and never rejects a file over it.
-    fn read(data: &[u8], header: &Header) -> Result<Self, Error> {
-        let sections_offset = &mut (header.dos_header.pe_pointer as usize
-            + SIZEOF_PE_MAGIC
-            + SIZEOF_COFF_HEADER
-            + header.coff_header.size_of_optional_header as usize);
-        let mut tables = Tables {
-            sections: header.coff_header.sections(data, sections_offset)?,
-            export_table: None,
-        };
-        let Some(optional_header) = &header.optional_header else {
-            return Ok(tables);
-        };
-        let magic = optional_header.standard_fields.magic;
-        if magic != MAGIC_32 && magic != MAGIC_64 {
-            return Err(Error::Malformed(format!(
-                "Unsupported header magic ({magic:#x})"
-            )));
-        }
-        tables.export_table = optional_header.data_directories.get_export_table().copied();
-        Ok(tables)
-    }
 }
 
 /// Named exports in name-table order, then ordinal-only exports, matching pefile.
@@ -446,7 +408,7 @@ mod tests {
     fn rejects_garbage_and_truncated_input() {
         assert!(parse(b"not a pe file").is_err());
         assert!(parse(&[]).is_err());
-        for len in [2, 64, 0x100] {
+        for len in [2, 64, 0x90] {
             assert!(parse(&DLL[..len]).is_err(), "truncated to {len} bytes");
         }
     }
