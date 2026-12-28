@@ -88,7 +88,6 @@ READABLE = {
 }
 
 
-
 def long_section_table(count):
     """`count` copies of .text's section header, then one byte of another."""
     head = patched(PE64[:SECTION_TABLE_64], (NUMBER_OF_SECTIONS, "H", 0xFFFF))

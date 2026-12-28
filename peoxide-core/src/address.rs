@@ -7,9 +7,9 @@
 
 use std::ops::Range;
 
-use crate::{Headers, Pe, Section};
+use crate::{Headers, OptionalHeader, Pe, Section};
 
-const SECTOR_MASK: u32 = !0x1FF;
+pub(crate) const SECTOR_MASK: u32 = !0x1FF;
 const PAGE_SIZE: u32 = 0x1000;
 const SECTION_HEADER_SIZE: i64 = 40;
 const NT_SIGNATURE_AND_FILE_HEADER_SIZE: i64 = 4 + 20;
@@ -105,6 +105,16 @@ fn align_down(value: u32, alignment: u32) -> u32 {
     }
 }
 
+/// `VirtualAddress` rounded down to the alignment the headers ask for.
+pub(crate) fn aligned_virtual_address(section: &Section, header: &OptionalHeader) -> u32 {
+    let alignment = if header.section_alignment < PAGE_SIZE {
+        header.file_alignment
+    } else {
+        header.section_alignment
+    };
+    align_down(section.virtual_address, alignment)
+}
+
 /// `sections` must already be sorted by `virtual_address`.
 pub(crate) fn section_layouts(
     sections: &[Section],
@@ -112,11 +122,6 @@ pub(crate) fn section_layouts(
     file_size: usize,
 ) -> Vec<SectionLayout> {
     let section_alignment = headers.optional_header.section_alignment;
-    let alignment = if section_alignment < PAGE_SIZE {
-        headers.optional_header.file_alignment
-    } else {
-        section_alignment
-    };
     sections
         .iter()
         .enumerate()
@@ -127,7 +132,7 @@ pub(crate) fn section_layouts(
                 } else {
                     s.pointer_to_raw_data & SECTOR_MASK
                 } as i64;
-            let virtual_address = align_down(s.virtual_address, alignment) as i64;
+            let virtual_address = aligned_virtual_address(s, &headers.optional_header) as i64;
             let raw_size = s.size_of_raw_data as i64;
             let virtual_size = s.virtual_size as i64;
             // A raw size running past the end of the file is not trusted.
@@ -154,20 +159,24 @@ pub(crate) fn section_layouts(
 }
 
 /// pefile's `len(pe.header)`: up to the lowest section data, but at least the section table.
-pub(crate) fn header_size(headers: &Headers, sections: &[Section]) -> i64 {
-    let table_end = headers.dos_header.e_lfanew as i64
-        + NT_SIGNATURE_AND_FILE_HEADER_SIZE
-        + headers.file_header.size_of_optional_header as i64
-        + SECTION_HEADER_SIZE * sections.len() as i64;
+/// pefile sizes the table by the header's section count, unless it read no section at all.
+pub(crate) fn header_size(headers: &Headers, sections: &[Section], file_size: usize) -> i64 {
+    let table_size = if sections.is_empty() {
+        0
+    } else {
+        SECTION_HEADER_SIZE * i64::from(headers.file_header.number_of_sections)
+    };
+    let table_end = headers.section_table_offset() as i64 + table_size;
     let lowest_data = sections
         .iter()
         .filter(|s| s.pointer_to_raw_data > 0)
         .map(|s| (s.pointer_to_raw_data & SECTOR_MASK) as i64)
         .min();
-    match lowest_data {
+    let end = match lowest_data {
         Some(lowest) if lowest != 0 && lowest >= table_end => lowest,
         _ => table_end,
-    }
+    };
+    end.min(file_size as i64)
 }
 
 impl Pe {
@@ -249,7 +258,7 @@ impl Pe {
         let end = length.map_or(i64::MAX, |length| rva.saturating_add(length));
         if rva < self.header_size {
             // pefile slices the headers here, so a negative bound counts back from their end.
-            let header = self.header_size.min(self.file_size as i64);
+            let header = self.header_size;
             let wrap = |bound: i64| if bound < 0 { bound + header } else { bound };
             return Some(clamp((wrap(rva), wrap(end).min(header)), self.file_size));
         }

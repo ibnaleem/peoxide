@@ -593,10 +593,12 @@ impl PE {
         })
     }
 
-    /// pefile's `PE_TYPE`: the OPTIONAL_HEADER magic, 0x10b for PE32 or 0x20b for PE32+.
+    /// pefile's `PE_TYPE`: the OPTIONAL_HEADER magic, 0x10b for PE32 or 0x20b for PE32+, and
+    /// `None` for any other.
     #[getter]
-    fn PE_TYPE(&self) -> u16 {
-        self.pe.headers.optional_header.magic
+    fn PE_TYPE(&self) -> Option<u16> {
+        let magic = self.pe.headers.optional_header.magic;
+        matches!(magic, 0x10b | 0x20b).then_some(magic)
     }
 
     /// True when the file has at least one readable base relocation block.
