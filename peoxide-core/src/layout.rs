@@ -225,6 +225,20 @@ pub static FUNCTION_OVERRIDE: Layout = layout!("IMAGE_FUNCTION_OVERRIDE_DYNAMIC_
 pub static BDD_RELOCATION: Layout =
     layout!("IMAGE_BDD_DYNAMIC_RELOCATION"; [2 Left] [2 Right] [4 Value]);
 
+pub static IMPORT_DESCRIPTOR: Layout = layout!("IMAGE_IMPORT_DESCRIPTOR";
+    [4 OriginalFirstThunk | Characteristics] [4 TimeDateStamp] [4 ForwarderChain] [4 Name]
+    [4 FirstThunk]);
+
+pub static DELAY_IMPORT_DESCRIPTOR: Layout = layout!("IMAGE_DELAY_IMPORT_DESCRIPTOR";
+    [4 grAttrs] [4 szName] [4 phmod] [4 pIAT] [4 pINT] [4 pBoundIAT] [4 pUnloadIAT]
+    [4 dwTimeStamp]);
+
+pub static THUNK_DATA: Layout = layout!("IMAGE_THUNK_DATA";
+    [4 ForwarderString | Function | Ordinal | AddressOfData]);
+
+pub static THUNK_DATA64: Layout = layout!("IMAGE_THUNK_DATA";
+    [8 ForwarderString | Function | Ordinal | AddressOfData]);
+
 pub static BOUND_IMPORT_DESCRIPTOR: Layout = layout!("IMAGE_BOUND_IMPORT_DESCRIPTOR";
     [4 TimeDateStamp] [2 OffsetModuleName] [2 NumberOfModuleForwarderRefs]);
 

@@ -26,6 +26,8 @@ SAMPLES = SYSTEM + [
     FIXTURES / "load_config64.dll",
     FIXTURES / "bound_imports.dll",
     FIXTURES / "debug_misc32.exe",
+    # Delay imports.
+    FIXTURES / "crafted" / "shared_delay_thunks.dll",
     # Named resource entries.
     FIXTURES / "crafted" / "shared_resource_names.dll",
 ]
