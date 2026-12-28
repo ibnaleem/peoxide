@@ -56,6 +56,9 @@ struct Descriptor {
     vas: bool,
 }
 const MAX_NAME_LENGTH: i64 = 0x200;
+/// pefile drops a table that has nothing but invalid names once it has skipped more than this
+/// many and finds another.
+const MAX_LEADING_INVALID_NAMES: usize = 1000;
 const MAGIC_PE32_PLUS: u16 = 0x20b;
 const ORDINAL_FLAG_32: u64 = 0x8000_0000;
 const ORDINAL_FLAG_64: u64 = 0x8000_0000_0000_0000;
@@ -133,38 +136,18 @@ enum ThunkTable {
 }
 
 impl Pe {
+    /// The bytes pefile's `get_data` returns, which can be fewer than `len`; `None` where it
+    /// raises.
     fn bytes_at<'a>(&self, data: &'a [u8], rva: i64, len: i64) -> Option<&'a [u8]> {
         data.get(self.data_range(rva, Some(len))?)
     }
 
-    fn uint_at(&self, data: &[u8], rva: i64, size: usize) -> Option<u64> {
-        let bytes = self.bytes_at(data, rva, size as i64)?;
-        (bytes.len() == size).then(|| {
-            bytes
-                .iter()
-                .rev()
-                .fold(0u64, |value, &b| (value << 8) | b as u64)
-        })
-    }
-
-    fn c_string_at(&self, data: &[u8], rva: i64) -> Vec<u8> {
-        let bytes = self
-            .bytes_at(data, rva, MAX_NAME_LENGTH)
-            .unwrap_or_default();
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        bytes[..end].to_vec()
-    }
-
     /// pefile's `normalize_import_va`: turn an in-image VA into an RVA, leave anything else.
-    fn normalize_va(&self, va: i64) -> i64 {
-        // i128 holds every u64 ImageBase and its end, so the range matches pefile's ints.
-        let base = i128::from(self.headers.optional_header.image_base);
-        let end = base + i128::from(self.headers.optional_header.size_of_image);
-        if (base..end).contains(&i128::from(va)) {
-            // va lies in [base, end) and base >= 0, so the difference fits an i64.
-            (i128::from(va) - base) as i64
-        } else {
-            va
+    fn normalize_va(&self, va: u64) -> u64 {
+        let header = &self.headers.optional_header;
+        match va.checked_sub(header.image_base) {
+            Some(rva) if rva < u64::from(header.size_of_image) => rva,
+            _ => va,
         }
     }
 
@@ -208,14 +191,15 @@ impl Pe {
             if hint_names.looks_bogus() {
                 return ThunkTable::Entries(Vec::new());
             }
-            let Some(raw) = self.uint_at(data, rva, size) else {
+            let Some(raw) = self.uint_at_rva(data, rva, size) else {
                 return ThunkTable::Unreadable;
             };
-            let value = if vas {
-                self.normalize_va(raw as i64) as u64
-            } else {
-                raw
-            };
+            // pefile ends the table at a zero in the file. A VA equal to ImageBase becomes a zero
+            // that stays in the table.
+            if raw == 0 {
+                break;
+            }
+            let value = if vas { self.normalize_va(raw) } else { raw };
             if (start..=rva).contains(&(value as i64)) {
                 break;
             }
@@ -225,9 +209,6 @@ impl Pe {
                 }
             } else if value != 0 {
                 hint_names.add(value);
-            }
-            if value == 0 {
-                break;
             }
             entries.push(value);
             rva += size as i64;
@@ -257,6 +238,7 @@ impl Pe {
         let image_base = self.headers.optional_header.image_base;
         let iat = descriptor.iat as u64;
         let mut symbols = Vec::new();
+        let mut invalid_names = 0;
         for (index, value) in table.into_iter().enumerate() {
             let address = crate::iat_slot_address(image_base, iat, index, self.thunk_size());
             if value & self.ordinal_flag() != 0 {
@@ -271,13 +253,22 @@ impl Pe {
                 }
                 continue;
             }
+            if value == 0 {
+                return None;
+            }
+            // Only a hint mapped nowhere drops the table. One that is cut short reads as None.
             let hint_rva = (value & address_mask) as i64;
-            let hint = self.uint_at(data, hint_rva, 2)? as u16;
-            let name = self.c_string_at(data, (value as i64).saturating_add(2));
-            if !name.is_empty() && is_valid_function_name(&name) {
+            let hint = <[u8; 2]>::try_from(self.bytes_at(data, hint_rva, 2)?).ok();
+            let name = self.string_at_rva(data, (value as i64).saturating_add(2), MAX_NAME_LENGTH);
+            if !is_valid_function_name(name) {
+                if invalid_names > MAX_LEADING_INVALID_NAMES && invalid_names == index {
+                    return None;
+                }
+                invalid_names += 1;
+            } else if !name.is_empty() {
                 symbols.push(ImportSymbol {
-                    name: Some(name),
-                    hint: Some(hint),
+                    name: Some(name.to_vec()),
+                    hint: hint.map(u16::from_le_bytes),
                     ordinal: None,
                     address,
                 });
@@ -297,22 +288,19 @@ impl Pe {
 
     /// A descriptor's fields; `None` at the all-zero terminator or where it cannot be read.
     fn descriptor_at(&self, data: &[u8], rva: i64, kind: &DirectoryKind) -> Option<Descriptor> {
-        let field = |i: i64| self.uint_at(data, rva + 4 * i, 4).map(|v| v as i64);
-        let fields: Vec<i64> = (0..kind.descriptor_size / 4)
-            .map(field)
-            .collect::<Option<_>>()?;
-        if fields.iter().all(|&f| f == 0) {
+        let bytes = self.bytes_at(data, rva, kind.descriptor_size)?;
+        if bytes.len() as i64 != kind.descriptor_size || bytes.iter().all(|&b| b == 0) {
             return None;
         }
+        let field = |i: usize| u32::from_le_bytes(std::array::from_fn(|byte| bytes[4 * i + byte]));
         // Old delay descriptors (attributes 0, x86 only) hold VAs instead of RVAs.
-        let vas = kind.attributes.is_some_and(|i| fields[i] == 0)
+        let vas = kind.attributes.is_some_and(|i| field(i) == 0)
             && self.headers.file_header.machine == MACHINE_I386;
         let address = |i: usize| {
-            if vas {
-                self.normalize_va(fields[i])
-            } else {
-                fields[i]
-            }
+            let value = u64::from(field(i));
+            let rva = if vas { self.normalize_va(value) } else { value };
+            // Never above the u32 it came from.
+            rva as i64
         };
         Some(Descriptor {
             name: address(kind.name),
@@ -325,18 +313,17 @@ impl Pe {
     /// pefile's bound on a descriptor's thunk tables. `next` is the RVA after the descriptor.
     fn table_max_length(&self, descriptor: &Descriptor, next: i64, file_offset: i64) -> i64 {
         let (int, iat) = (descriptor.int, descriptor.iat);
-        let max_length = if next > int || next > iat {
+        if next > int || next > iat {
             (next - int).max(next - iat)
         } else {
             self.file_size as i64 - file_offset
-        };
-        max_length.min(self.file_size as i64)
+        }
     }
 
     fn dll_name(&self, data: &[u8], rva: i64) -> Vec<u8> {
-        let name = self.c_string_at(data, rva);
-        if is_valid_dos_filename(&name) {
-            name
+        let name = self.string_at_rva(data, rva, MAX_NAME_LENGTH);
+        if is_valid_dos_filename(name) {
+            name.to_vec()
         } else {
             b"*invalid*".to_vec()
         }
@@ -355,9 +342,9 @@ impl Pe {
         let mut rva = directory.virtual_address as i64;
         let mut dlls = Vec::new();
         let mut empty_descriptors = 0;
-        // Each descriptor is read from the file, so the walk never spans more than the file.
-        let end = rva.saturating_add(self.file_size as i64);
-        while rva != 0 && rva < end {
+        // A descriptor either has symbols, which count towards MAX_IMPORT_SYMBOLS, or is one of
+        // the few empty ones allowed, so the walk ends even where sections repeat the same bytes.
+        while rva != 0 {
             let Some(file_offset) = self.offset_from_rva(rva) else {
                 break;
             };
@@ -485,5 +472,6 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(pe.normalize_va(0x1000), 0x1000);
+        assert_eq!(pe.normalize_va(0xFFFF_FFFF_FFFF_F010), 0x10);
     }
 }
