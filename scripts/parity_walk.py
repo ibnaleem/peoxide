@@ -149,18 +149,29 @@ class Walk:
                 self.compare(call(theirs, name), call(ours, name), f"{path}.{name}()")
 
 
-def parse(library, data):
+# peoxide raises PEFormatError for a panic of its own too. Only the message tells it from a refusal.
+INTERNAL_ERROR = "internal peoxide error"
+
+
+def parse(pe_class, data):
     try:
-        return library.PE(data=data)
-    except library.PEFormatError:
+        return pe_class(data=data)
+    except (pefile.PEFormatError, peoxide.PEFormatError) as error:
+        if str(error).startswith(INTERNAL_ERROR):
+            raise
         return None
 
 
 def walk_bytes(data):
+    return walk_parsed(parse(pefile.PE, data), parse(peoxide.PE, data), pefile.PE, data)
+
+
+def walk_parsed(theirs, ours, pefile_class, data):
+    """The walk over what `pefile_class`, pefile's PE or a subclass, and peoxide made of `data`."""
     walk = Walk()
-    theirs, ours = parse(pefile, data), parse(peoxide, data)
     if theirs is None or ours is None:
-        walk.compare(theirs, ours, "pe")
+        if theirs is not ours:
+            walk.gap("refused", "pe", theirs, ours)
         return walk
     walk.compare_object(theirs, ours, "pe")
     for name in DIRECTORIES:
@@ -170,9 +181,13 @@ def walk_bytes(data):
         source = theirs
         if name == "generate_checksum":
             # After a full parse pefile writes unwind records back changed, or fails to write them.
-            source = pefile.PE(data=data, fast_load=True)
+            source = pefile_class(data=data, fast_load=True)
         walk.compare(call(source, name), call(ours, name), f"pe.{name}()")
     return walk
+
+
+def fixture_names():
+    return sorted(p.relative_to(FIXTURES).as_posix() for p in FIXTURES.rglob("*") if p.is_file())
 
 
 def walk_fixture(name):
@@ -236,7 +251,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--prune", action="store_true", help="delete the lines whose gap is gone")
     args = parser.parse_args()
-    fixtures = sorted(p.relative_to(FIXTURES).as_posix() for p in FIXTURES.rglob("*") if p.is_file())
+    fixtures = fixture_names()
     # pefile is pure Python, so threads would serialise on the GIL; processes run it in parallel.
     with ProcessPoolExecutor() as pool:
         walks = dict(zip(fixtures, pool.map(walk_fixture, fixtures)))
