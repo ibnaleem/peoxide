@@ -23,6 +23,14 @@ pub enum RelocationFormat {
 }
 
 impl RelocationFormat {
+    /// The size of one entry in the file, in bytes.
+    pub fn entry_size(self) -> usize {
+        match self {
+            Self::ImportControlTransfer => 4,
+            Self::Base | Self::IndirControlTransfer | Self::SwitchtableBranch => 2,
+        }
+    }
+
     /// What pefile compares to find a repeated entry: the whole entry for base relocations,
     /// only the page offset for the bitfield formats.
     fn key(self, data: u32) -> u16 {
@@ -37,6 +45,9 @@ pub struct RelocationBlock {
     pub virtual_address: u32,
     pub size_of_block: u32,
     pub format: RelocationFormat,
+    pub file_offset: i64,
+    /// Where the entries start in the file; they follow one another from there.
+    pub entries_offset: i64,
     pub entries: Vec<Relocation>,
 }
 
@@ -186,15 +197,14 @@ impl Pe {
             if virtual_address > size_of_image || size_of_block > size_of_image {
                 break;
             }
-            let body = self.read(
-                data,
-                rva.saturating_add(BLOCK_HEADER_SIZE),
-                size_of_block as i64 - BLOCK_HEADER_SIZE,
-            );
+            let entries_rva = rva.saturating_add(BLOCK_HEADER_SIZE);
+            let body = self.read(data, entries_rva, size_of_block as i64 - BLOCK_HEADER_SIZE);
             blocks.push(RelocationBlock {
                 virtual_address,
                 size_of_block,
                 format,
+                file_offset: self.offset_from_rva(rva).unwrap_or(rva),
+                entries_offset: self.offset_from_rva(entries_rva).unwrap_or(entries_rva),
                 entries: match (body, format) {
                     (None, _) => Vec::new(),
                     (Some(b), RelocationFormat::ImportControlTransfer) => {

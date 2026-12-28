@@ -1,4 +1,4 @@
-use peoxide_core::{DynamicRelocationKind, LoadConfig};
+use peoxide_core::{DynamicRelocationKind, LoadConfig, layout};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -6,13 +6,16 @@ use pyo3::types::PyList;
 
 use crate::directories::BaseRelocationData;
 use crate::list;
+use crate::structure::Structure;
 
 /// pefile's IMAGE_LOAD_CONFIG_DIRECTORY. Its fields are plain attributes because, as in
 /// pefile, a structure whose `Size` stops early lacks the later ones.
-#[pyclass(frozen, dict, module = "peoxide")]
+#[pyclass(frozen, dict, extends = Structure, module = "peoxide")]
 pub(crate) struct LoadConfigDirectory {}
 
-py_class!(DynamicRelocation from peoxide_core::DynamicRelocation as (py, c) {
+py_class!(
+    DynamicRelocation from peoxide_core::DynamicRelocation as (py, c),
+    Structure::new(c.layout, c.file_offset) => {
     Symbol: u64 = c.symbol,
     BaseRelocSize: u32 = c.base_reloc_size,
 });
@@ -32,7 +35,9 @@ struct FunctionOverrideData {
     func_relocs: Py<PyAny>,
 }
 
-py_class!(FunctionOverrideDynamicRelocation from peoxide_core::FunctionOverride as (py, c) {
+py_class!(
+    FunctionOverrideDynamicRelocation from peoxide_core::FunctionOverride as (py, c),
+    Structure::new(&layout::FUNCTION_OVERRIDE, c.file_offset) => {
     OriginalRva: u32 = c.original_rva,
     BDDOffset: u32 = c.bdd_offset,
     RvaSize: u32 = c.rva_size,
@@ -41,24 +46,26 @@ py_class!(FunctionOverrideDynamicRelocation from peoxide_core::FunctionOverride 
 
 py_class!(FunctionOverrideDynamicRelocationData from peoxide_core::FunctionOverride as (py, c) {
     r#struct: Py<FunctionOverrideDynamicRelocation> =
-        Py::new(py, FunctionOverrideDynamicRelocation::new(py, c)?)?,
+        FunctionOverrideDynamicRelocation::new(py, c)?,
     func_rva: u32 = c.original_rva,
     override_rvas: Py<PyList> = PyList::new(py, &c.override_rvas)?.unbind(),
     relocations: Py<PyList> = list(py, &c.relocations, BaseRelocationData::new)?,
 });
 
-py_class!(BddDynamicRelocation from peoxide_core::BddRelocation as (py, c) {
+py_class!(
+    BddDynamicRelocation from peoxide_core::BddRelocation as (py, c),
+    Structure::new(&layout::BDD_RELOCATION, c.file_offset) => {
     Left: u16 = c.left,
     Right: u16 = c.right,
     Value: u32 = c.value,
 });
 
 py_class!(BddDynamicRelocationData from peoxide_core::BddRelocation as (py, c) {
-    r#struct: Py<BddDynamicRelocation> = Py::new(py, BddDynamicRelocation::new(py, c)?)?,
+    r#struct: Py<BddDynamicRelocation> = BddDynamicRelocation::new(py, c)?,
 });
 
 fn dynamic_relocation(py: Python<'_>, d: &peoxide_core::DynamicRelocation) -> PyResult<Py<PyAny>> {
-    let r#struct = Py::new(py, DynamicRelocation::new(py, d)?)?.into_any();
+    let r#struct = DynamicRelocation::new(py, d)?.into_any();
     let symbol = d.symbol.into_py_any(py)?;
     match &d.kind {
         DynamicRelocationKind::Relocations(blocks) => DynamicRelocationData {
@@ -92,7 +99,13 @@ pub(crate) struct LoadConfigData {
 
 impl LoadConfigData {
     pub(crate) fn new(py: Python<'_>, load_config: LoadConfig) -> PyResult<Self> {
-        let structure = Bound::new(py, LoadConfigDirectory {})?;
+        let structure = Bound::new(
+            py,
+            (
+                LoadConfigDirectory {},
+                Structure::new(load_config.layout, load_config.file_offset),
+            ),
+        )?;
         for &(name, value) in &load_config.fields {
             structure.as_any().setattr(name, value)?;
         }

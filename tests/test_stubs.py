@@ -32,7 +32,8 @@ SAMPLES = SYSTEM + [
 
 
 def stub_attributes():
-    """`{class name without the underscore: names}` for the stub's private classes."""
+    """`{class name without the underscore: names}` for the stub's private classes. The base
+    class of the structures is left out, and its names are added to each of them."""
     classes = {}
     for node in ast.parse(STUB.read_text()).body:
         if isinstance(node, ast.ClassDef) and node.name.startswith("_"):
@@ -41,6 +42,9 @@ def stub_attributes():
                 for item in node.body
                 if isinstance(item, (ast.AnnAssign, ast.FunctionDef))
             }
+            for base in node.bases:
+                classes[node.name[1:]] |= classes[base.id[1:]]
+    del classes["Structure"]
     return classes
 
 

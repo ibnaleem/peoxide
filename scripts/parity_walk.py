@@ -29,7 +29,7 @@ GAP_LIST = TESTS / "parity_gaps.txt"
 MISSING = object()
 SCALARS = (int, float, str, bytes, bytearray, type(None))
 DIRECTORIES = [name.replace("IMAGE_", "", 1) for name in pefile.DIRECTORY_ENTRY if isinstance(name, str)]
-STRUCTURE_METHODS = ["sizeof", "get_file_offset", "all_zeroes", "dump_dict"]
+STRUCTURE_METHODS = ["sizeof", "get_file_offset", "all_zeroes", "dump", "dump_dict", "__str__"]
 PE_METHODS = [
     "get_warnings",
     "get_imphash",

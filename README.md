@@ -150,6 +150,20 @@ Sections have methods too:
 | `contains_rva(rva)`, `contains_offset(offset)` | Whether the address falls inside the section. |
 | `get_offset_from_rva(rva)`, `get_rva_from_offset(offset)` | Address conversion within this section. |
 
+Every section and every structure (the headers, each data directory, each `struct`, a debug record's
+`entry`, `unwindinfo` and the version blocks) also has these, with pefile's results. They are worked
+out when called:
+
+| Method | Returns |
+|---|---|
+| `name` | The structure's name, such as `"IMAGE_FILE_HEADER"`. An attribute, not a method. |
+| `sizeof()` | Its size in the file, in bytes. |
+| `get_file_offset()` | Where it starts in the file. |
+| `get_field_absolute_offset(field_name)`, `get_field_relative_offset(field_name)` | Where a field starts, in the file and in the structure. Raises `KeyError` when the structure has no such field. |
+| `all_zeroes()` | Whether every byte of it is zero. |
+| `dump()`, `str(structure)` | Its fields as text, as a list of lines and as one string. |
+| `dump_dict()` | Its fields as a dict, each with `FileOffset`, `Offset` and `Value`. |
+
 Address math follows pefile's rules exactly, including its rounding of `PointerToRawData` to
 512 bytes and of `VirtualAddress` to the section alignment. Like pefile, `sections` is ordered
 by `VirtualAddress`.
@@ -177,6 +191,7 @@ the two disagree in these cases:
 - **No delay imports, debug records, relocations, bound imports or exceptions.** Their `DIRECTORY_ENTRY_*` attributes are empty lists, not undefined, when the file has none.
 - **No resource, TLS or load config directory.** `DIRECTORY_ENTRY_RESOURCE`, `DIRECTORY_ENTRY_TLS` and `DIRECTORY_ENTRY_LOAD_CONFIG` are `None`, not undefined, when the file has no readable one.
 - **Version blocks whose offsets wrap past 4 GiB.** pefile aligns version offsets with a 32-bit mask, and on a crafted resource that wraps it can loop forever. peoxide stops reading that block instead.
+- **Offsets of an unwind record's last field.** pefile keeps one table of offsets for all unwind records, so `get_field_relative_offset("ExceptionHandler")` can fail, or return another record's offset, until that record is dumped. The same goes for `FunctionEntry` and `get_field_absolute_offset`. peoxide always returns the record's own offset, and raises `KeyError` when the record has no such field.
 - **Assigning to a module constant.** pefile reads settings such as `pefile.fast_load` and `pefile.MAX_IMPORT_SYMBOLS` each time it parses a file. peoxide has the same names with the same values, but never reads them, so `peoxide.fast_load = True` or a higher `peoxide.MAX_IMPORT_SYMBOLS` does not change parsing. `MAX_SYMBOL_EXPORT_COUNT` and `MAX_SYMBOL_NAME_LENGTH` are pefile's limits only. peoxide does not stop at them.
 - **Scope.** peoxide cannot modify or write PE files.
 

@@ -6,6 +6,7 @@ use std::collections::hash_map::Entry;
 use std::fmt;
 
 use crate::Pe;
+use crate::layout::{self, Layout};
 
 const EXCEPTION_DIRECTORY: usize = 3;
 const MACHINE_AMD64: u16 = 0x8664;
@@ -40,6 +41,7 @@ pub struct Exceptions {
 }
 
 pub struct RuntimeFunction {
+    pub file_offset: i64,
     pub begin_address: u32,
     pub end_address: u32,
     pub unwind_data: u32,
@@ -48,6 +50,7 @@ pub struct RuntimeFunction {
 }
 
 pub struct UnwindInfo {
+    pub file_offset: i64,
     pub version: u8,
     pub flags: u8,
     pub size_of_prolog: u8,
@@ -141,7 +144,48 @@ pub enum Epilog {
     Later,
 }
 
+impl UnwindInfo {
+    pub fn layout(&self) -> &'static Layout {
+        match self.body.as_ref().map(|body| &body.trailer) {
+            Some(Some(Trailer::ExceptionHandler(_))) => &layout::UNWIND_INFO_HANDLER,
+            Some(Some(Trailer::FunctionEntry { .. })) => &layout::UNWIND_INFO_CHAINED,
+            _ if self.flags != 0 => &layout::UNWIND_INFO_UNREAD,
+            _ => &layout::UNWIND_INFO,
+        }
+    }
+
+    /// The codes, each with its place in the file.
+    pub fn codes(&self) -> Option<impl Iterator<Item = (i64, &UnwindCode)>> {
+        let mut next = self.file_offset + UNWIND_HEADER_SIZE as i64;
+        let codes = &self.body.as_ref()?.codes;
+        Some(codes.iter().map(move |code| {
+            let file_offset = next;
+            next += code.layout().fixed_size() as i64;
+            (file_offset, code)
+        }))
+    }
+}
+
 impl UnwindCode {
+    pub fn layout(&self) -> &'static Layout {
+        match self.op {
+            UnwindOp::PushNonvol => &layout::UNWIND_CODE_PUSH_NONVOL,
+            UnwindOp::AllocLarge(AllocLarge::Qwords(_)) => &layout::UNWIND_CODE_ALLOC_LARGE_QWORDS,
+            UnwindOp::AllocLarge(AllocLarge::Bytes(_)) => &layout::UNWIND_CODE_ALLOC_LARGE,
+            UnwindOp::AllocSmall => &layout::UNWIND_CODE_ALLOC_SMALL,
+            UnwindOp::SetFpreg { .. } | UnwindOp::PushMachframe => &layout::UNWIND_CODE,
+            UnwindOp::SaveNonvol { .. } => &layout::UNWIND_CODE_SAVE_NONVOL,
+            UnwindOp::SaveNonvolFar { .. } => &layout::UNWIND_CODE_SAVE_NONVOL_FAR,
+            UnwindOp::SaveXmm128 { .. } => &layout::UNWIND_CODE_SAVE_XMM128,
+            UnwindOp::SaveXmm128Far { .. } => &layout::UNWIND_CODE_SAVE_XMM128_FAR,
+            UnwindOp::Epilog { layout, .. } => match layout {
+                Epilog::FirstShort => &layout::UNWIND_CODE_EPILOG_SHORT,
+                Epilog::FirstLong { .. } => &layout::UNWIND_CODE_EPILOG_LONG,
+                Epilog::Later => &layout::UNWIND_CODE_EPILOG_LATER,
+            },
+        }
+    }
+
     /// pefile's `get_alloc_size()`, for the two ALLOC operations.
     pub fn alloc_size(&self) -> Option<u32> {
         match self.op {
@@ -322,6 +366,7 @@ impl Pe {
             .filter(|h| h.len() == UNWIND_HEADER_SIZE)
             .ok_or(Stop::Raise)?;
         let mut info = UnwindInfo {
+            file_offset: self.offset_from_rva(rva).ok_or(Stop::Raise)?,
             version: header[0] & 0x7,
             flags: header[0] >> 3,
             size_of_prolog: header[1],
@@ -425,6 +470,7 @@ impl Pe {
             };
             entry_by_begin.insert(begin_address, exceptions.entries.len());
             exceptions.entries.push(RuntimeFunction {
+                file_offset: self.offset_from_rva(rva)?,
                 begin_address,
                 end_address: u32_at(bytes, 4),
                 unwind_data,

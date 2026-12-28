@@ -4,6 +4,7 @@
 use goblin::pe::optional_header::{MAGIC_32, MAGIC_64};
 
 use crate::Pe;
+use crate::layout::{self, Field, Layout};
 use crate::reloc::{Reader, RelocationBlock, RelocationFormat};
 
 const LOAD_CONFIG_DIRECTORY: usize = 10;
@@ -21,119 +22,9 @@ const SYMBOL_FUNCTION_OVERRIDE: u64 = 7;
 /// square of the file size.
 const MAX_DYNAMIC_RELOCATION_ITEMS: usize = 1 << 20;
 
-/// pefile's `__IMAGE_LOAD_CONFIG_DIRECTORY_format__`: each field's name and width in bytes.
-const FIELDS_32: [(&str, usize); 52] = [
-    ("Size", 4),
-    ("TimeDateStamp", 4),
-    ("MajorVersion", 2),
-    ("MinorVersion", 2),
-    ("GlobalFlagsClear", 4),
-    ("GlobalFlagsSet", 4),
-    ("CriticalSectionDefaultTimeout", 4),
-    ("DeCommitFreeBlockThreshold", 4),
-    ("DeCommitTotalFreeThreshold", 4),
-    ("LockPrefixTable", 4),
-    ("MaximumAllocationSize", 4),
-    ("VirtualMemoryThreshold", 4),
-    ("ProcessHeapFlags", 4),
-    ("ProcessAffinityMask", 4),
-    ("CSDVersion", 2),
-    ("DependentLoadFlags", 2),
-    ("EditList", 4),
-    ("SecurityCookie", 4),
-    ("SEHandlerTable", 4),
-    ("SEHandlerCount", 4),
-    ("GuardCFCheckFunctionPointer", 4),
-    ("GuardCFDispatchFunctionPointer", 4),
-    ("GuardCFFunctionTable", 4),
-    ("GuardCFFunctionCount", 4),
-    ("GuardFlags", 4),
-    ("CodeIntegrityFlags", 2),
-    ("CodeIntegrityCatalog", 2),
-    ("CodeIntegrityCatalogOffset", 4),
-    ("CodeIntegrityReserved", 4),
-    ("GuardAddressTakenIatEntryTable", 4),
-    ("GuardAddressTakenIatEntryCount", 4),
-    ("GuardLongJumpTargetTable", 4),
-    ("GuardLongJumpTargetCount", 4),
-    ("DynamicValueRelocTable", 4),
-    ("CHPEMetadataPointer", 4),
-    ("GuardRFFailureRoutine", 4),
-    ("GuardRFFailureRoutineFunctionPointer", 4),
-    ("DynamicValueRelocTableOffset", 4),
-    ("DynamicValueRelocTableSection", 2),
-    ("Reserved2", 2),
-    ("GuardRFVerifyStackPointerFunctionPointer", 4),
-    ("HotPatchTableOffset", 4),
-    ("Reserved3", 4),
-    ("EnclaveConfigurationPointer", 4),
-    ("VolatileMetadataPointer", 4),
-    ("GuardEHContinuationTable", 4),
-    ("GuardEHContinuationCount", 4),
-    ("GuardXFGCheckFunctionPointer", 4),
-    ("GuardXFGDispatchFunctionPointer", 4),
-    ("GuardXFGTableDispatchFunctionPointer", 4),
-    ("CastGuardOsDeterminedFailureMode", 4),
-    ("GuardMemcpyFunctionPointer", 4),
-];
-
-/// pefile's `__IMAGE_LOAD_CONFIG_DIRECTORY64_format__`.
-const FIELDS_64: [(&str, usize); 52] = [
-    ("Size", 4),
-    ("TimeDateStamp", 4),
-    ("MajorVersion", 2),
-    ("MinorVersion", 2),
-    ("GlobalFlagsClear", 4),
-    ("GlobalFlagsSet", 4),
-    ("CriticalSectionDefaultTimeout", 4),
-    ("DeCommitFreeBlockThreshold", 8),
-    ("DeCommitTotalFreeThreshold", 8),
-    ("LockPrefixTable", 8),
-    ("MaximumAllocationSize", 8),
-    ("VirtualMemoryThreshold", 8),
-    ("ProcessAffinityMask", 8),
-    ("ProcessHeapFlags", 4),
-    ("CSDVersion", 2),
-    ("DependentLoadFlags", 2),
-    ("EditList", 8),
-    ("SecurityCookie", 8),
-    ("SEHandlerTable", 8),
-    ("SEHandlerCount", 8),
-    ("GuardCFCheckFunctionPointer", 8),
-    ("GuardCFDispatchFunctionPointer", 8),
-    ("GuardCFFunctionTable", 8),
-    ("GuardCFFunctionCount", 8),
-    ("GuardFlags", 4),
-    ("CodeIntegrityFlags", 2),
-    ("CodeIntegrityCatalog", 2),
-    ("CodeIntegrityCatalogOffset", 4),
-    ("CodeIntegrityReserved", 4),
-    ("GuardAddressTakenIatEntryTable", 8),
-    ("GuardAddressTakenIatEntryCount", 8),
-    ("GuardLongJumpTargetTable", 8),
-    ("GuardLongJumpTargetCount", 8),
-    ("DynamicValueRelocTable", 8),
-    ("CHPEMetadataPointer", 8),
-    ("GuardRFFailureRoutine", 8),
-    ("GuardRFFailureRoutineFunctionPointer", 8),
-    ("DynamicValueRelocTableOffset", 4),
-    ("DynamicValueRelocTableSection", 2),
-    ("Reserved2", 2),
-    ("GuardRFVerifyStackPointerFunctionPointer", 8),
-    ("HotPatchTableOffset", 4),
-    ("Reserved3", 4),
-    ("EnclaveConfigurationPointer", 8),
-    ("VolatileMetadataPointer", 8),
-    ("GuardEHContinuationTable", 8),
-    ("GuardEHContinuationCount", 8),
-    ("GuardXFGCheckFunctionPointer", 8),
-    ("GuardXFGDispatchFunctionPointer", 8),
-    ("GuardXFGTableDispatchFunctionPointer", 8),
-    ("CastGuardOsDeterminedFailureMode", 8),
-    ("GuardMemcpyFunctionPointer", 8),
-];
-
 pub struct LoadConfig {
+    pub layout: &'static Layout,
+    pub file_offset: i64,
     /// The fields pefile reads, in its order. Their number depends on the structure's `Size`.
     pub fields: Vec<(&'static str, u64)>,
     /// `None` where pefile leaves `dynamic_relocations` as `None`.
@@ -142,6 +33,8 @@ pub struct LoadConfig {
 
 /// One `IMAGE_DYNAMIC_RELOCATION` (or `..64`) header and what follows it.
 pub struct DynamicRelocation {
+    pub layout: &'static Layout,
+    pub file_offset: i64,
     pub symbol: u64,
     pub base_reloc_size: u32,
     pub kind: DynamicRelocationKind,
@@ -160,6 +53,7 @@ pub enum DynamicRelocationKind {
 
 /// One `IMAGE_FUNCTION_OVERRIDE_DYNAMIC_RELOCATION` and the lists after it.
 pub struct FunctionOverride {
+    pub file_offset: i64,
     pub original_rva: u32,
     pub bdd_offset: u32,
     pub rva_size: u32,
@@ -170,6 +64,7 @@ pub struct FunctionOverride {
 
 /// One `IMAGE_BDD_DYNAMIC_RELOCATION`.
 pub struct BddRelocation {
+    pub file_offset: i64,
     pub left: u16,
     pub right: u16,
     pub value: u32,
@@ -191,15 +86,11 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
 
 /// pefile's truncation: the fields up to the one where the widths add up to `declared`, or
 /// all of them when no prefix does.
-fn field_count(format: &[(&str, usize)], declared: Option<u64>) -> usize {
-    let mut size = 0;
-    format
+fn cut_off(layouts: &'static [Layout; 52], declared: Option<u64>) -> &'static Layout {
+    layouts
         .iter()
-        .position(|&(_, width)| {
-            size += width as u64;
-            Some(size) == declared
-        })
-        .map_or(format.len(), |i| i + 1)
+        .find(|layout| Some(layout.fixed_size() as u64) == declared)
+        .unwrap_or(&layouts[layouts.len() - 1])
 }
 
 impl Pe {
@@ -216,31 +107,32 @@ impl Pe {
         if directory.virtual_address == 0 {
             return None;
         }
-        let format: &[(&'static str, usize)] = match self.headers.optional_header.magic {
-            MAGIC_32 => &FIELDS_32,
-            MAGIC_64 => &FIELDS_64,
+        let layouts = match self.headers.optional_header.magic {
+            MAGIC_32 => &layout::LOAD_CONFIGS,
+            MAGIC_64 => &layout::LOAD_CONFIGS64,
             _ => return None,
         };
         let rva = directory.virtual_address as i64;
         // The structure's own first field, not the data directory's size.
-        let count = field_count(format, self.uint_at_rva(data, rva, 4));
-        let format = &format[..count];
-        let size: usize = format.iter().map(|&(_, width)| width).sum();
-        let bytes = self.read(data, rva, size as i64)?.get(..size)?;
-        let mut offset = 0;
-        let fields: Vec<_> = format
-            .iter()
-            .map(|&(name, width)| {
-                offset += width;
-                (name, uint(&bytes[offset - width..offset]))
-            })
-            .collect();
-        let dynamic_relocations = if count > DYNAMIC_RELOCATION_FIELDS {
+        let layout = cut_off(layouts, self.uint_at_rva(data, rva, 4));
+        let size = layout.fixed_size();
+        let mut bytes = self.read(data, rva, size as i64)?.get(..size)?;
+        let mut fields = Vec::with_capacity(layout.fields.len());
+        for field in layout.fields {
+            if let Field::Value(width, names) = *field {
+                let (value, rest) = bytes.split_at(width);
+                fields.extend(names.iter().map(|&name| (name, uint(value))));
+                bytes = rest;
+            }
+        }
+        let dynamic_relocations = if fields.len() > DYNAMIC_RELOCATION_FIELDS {
             self.dynamic_relocations(data, &fields).ok()?
         } else {
             None
         };
         Some(LoadConfig {
+            layout,
+            file_offset: self.offset_from_rva(rva)?,
             fields,
             dynamic_relocations,
         })
@@ -277,7 +169,12 @@ impl Pe {
         rva += DYNAMIC_RELOCATION_TABLE_SIZE;
         let end = rva + u32_at(table, 4) as i64;
         let wide = self.headers.optional_header.magic == MAGIC_64;
-        let (symbol_size, header_size) = if wide { (8, 12) } else { (4, 8) };
+        let (layout, symbol_size) = if wide {
+            (&layout::DYNAMIC_RELOCATION64, 8)
+        } else {
+            (&layout::DYNAMIC_RELOCATION, 4)
+        };
+        let header_size = layout.fixed_size() as i64;
         let mut reader = Reader::new(MAX_DYNAMIC_RELOCATION_ITEMS);
         let mut relocations = Vec::new();
         while rva < end && reader.take() {
@@ -289,6 +186,7 @@ impl Pe {
             };
             let symbol = uint(&header[..symbol_size]);
             let base_reloc_size = u32_at(header, symbol_size);
+            let file_offset = self.offset_from_rva(rva).unwrap_or(rva);
             rva = rva.saturating_add(header_size);
             let size = base_reloc_size as i64;
             let format = match symbol {
@@ -313,6 +211,8 @@ impl Pe {
                 None => self.function_override(data, rva, &mut reader)?,
             };
             relocations.push(DynamicRelocation {
+                layout,
+                file_offset,
                 symbol,
                 base_reloc_size,
                 kind,
@@ -357,6 +257,7 @@ impl Pe {
             let Some(info) = self.unpack::<{ FUNCTION_OVERRIDE_SIZE as usize }>(data, rva)? else {
                 return done(func_relocs, bdd_relocs);
             };
+            let file_offset = self.offset_from_rva(rva).ok_or(Unreadable)?;
             rva = rva.saturating_add(FUNCTION_OVERRIDE_SIZE);
             let rva_size = u32_at(&info, 8);
             let base_reloc_size = u32_at(&info, 12);
@@ -381,6 +282,7 @@ impl Pe {
             );
             rva = rva.saturating_add(base_reloc_size as i64);
             func_relocs.push(FunctionOverride {
+                file_offset,
                 original_rva: u32_at(&info, 0),
                 bdd_offset: u32_at(&info, 4),
                 rva_size,
@@ -400,8 +302,10 @@ impl Pe {
             let Some(bdd) = self.unpack::<{ BDD_RELOCATION_SIZE as usize }>(data, rva)? else {
                 break;
             };
+            let file_offset = self.offset_from_rva(rva).ok_or(Unreadable)?;
             rva = rva.saturating_add(BDD_RELOCATION_SIZE);
             bdd_relocs.push(BddRelocation {
+                file_offset,
                 left: u16::from_le_bytes([bdd[0], bdd[1]]),
                 right: u16::from_le_bytes([bdd[2], bdd[3]]),
                 value: u32_at(&bdd, 4),
@@ -434,13 +338,16 @@ mod tests {
 
     #[test]
     fn truncates_at_the_field_where_the_declared_size_ends() {
-        assert_eq!(field_count(&FIELDS_64, Some(72)), 13);
-        assert_eq!(field_count(&FIELDS_64, Some(320)), 52);
-        assert_eq!(field_count(&FIELDS_64, Some(78)), 15);
-        assert_eq!(field_count(&FIELDS_64, Some(77)), 52);
-        assert_eq!(field_count(&FIELDS_64, Some(1000)), 52);
-        assert_eq!(field_count(&FIELDS_32, Some(192)), 52);
-        assert_eq!(field_count(&FIELDS_32, None), 52);
+        assert_eq!(cut_off(&layout::LOAD_CONFIGS64, Some(72)).fields.len(), 13);
+        assert_eq!(cut_off(&layout::LOAD_CONFIGS64, Some(320)).fields.len(), 52);
+        assert_eq!(cut_off(&layout::LOAD_CONFIGS64, Some(78)).fields.len(), 15);
+        assert_eq!(cut_off(&layout::LOAD_CONFIGS64, Some(77)).fields.len(), 52);
+        assert_eq!(
+            cut_off(&layout::LOAD_CONFIGS64, Some(1000)).fields.len(),
+            52
+        );
+        assert_eq!(cut_off(&layout::LOAD_CONFIGS, Some(192)).fields.len(), 52);
+        assert_eq!(cut_off(&layout::LOAD_CONFIGS, None).fields.len(), 52);
     }
 
     #[test]

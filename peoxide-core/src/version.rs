@@ -27,6 +27,7 @@ const STRING_OVERHEAD: usize = 64;
 /// The `Length`, `ValueLength` and `Type` words that open every version block.
 #[derive(Clone, Copy)]
 pub struct BlockHeader {
+    pub file_offset: i64,
     pub length: u16,
     pub value_length: u16,
     pub type_: u16,
@@ -40,6 +41,7 @@ pub struct VersionInfo {
 
 /// pefile's `VS_FIXEDFILEINFO` entry, in field order.
 pub struct FixedFileInfo {
+    pub file_offset: i64,
     pub signature: u32,
     pub struc_version: u32,
     pub file_version_ms: u32,
@@ -104,19 +106,22 @@ fn u16_at(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
 }
 
-fn block_header(raw: &[u8], offset: i64) -> Option<BlockHeader> {
+/// The block at `offset` in `raw`, which starts at `start` in the file.
+fn block_header(raw: &[u8], start: i64, offset: i64) -> Option<BlockHeader> {
     let b = py_slice(raw, offset, None).get(..HEADER_SIZE as usize)?;
     Some(BlockHeader {
+        file_offset: start + offset,
         length: u16_at(b, 0),
         value_length: u16_at(b, 2),
         type_: u16_at(b, 4),
     })
 }
 
-fn fixed_file_info(raw: &[u8], offset: i64) -> Option<FixedFileInfo> {
+fn fixed_file_info(raw: &[u8], start: i64, offset: i64) -> Option<FixedFileInfo> {
     let b = py_slice(raw, offset, None).get(..FIXED_FILE_INFO_SIZE)?;
     let d = |i: usize| u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
     Some(FixedFileInfo {
+        file_offset: start + offset,
         signature: d(0),
         struc_version: d(1),
         file_version_ms: d(2),
@@ -157,6 +162,8 @@ struct Block<'a> {
     pe: &'a Pe,
     data: &'a [u8],
     raw: &'a [u8],
+    /// Where `raw` starts in the file.
+    start: i64,
     base: i64,
     budget: &'a ByteBudget,
 }
@@ -174,7 +181,7 @@ impl Block<'_> {
 
     fn string_tables(&self, mut offset: i64, file_info_length: u16) -> Vec<StringTable> {
         let mut tables = Vec::new();
-        while let Some(header) = block_header(self.raw, offset) {
+        while let Some(header) = block_header(self.raw, self.start, offset) {
             let Some(lang_id) = self.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
                 break;
             };
@@ -203,7 +210,7 @@ impl Block<'_> {
     fn strings(&self, mut offset: i64, end: i64) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut entries = Vec::new();
         while offset < end {
-            let Some(header) = block_header(self.raw, offset) else {
+            let Some(header) = block_header(self.raw, self.start, offset) else {
                 break;
             };
             let key_offset = offset + HEADER_SIZE;
@@ -236,7 +243,7 @@ impl Block<'_> {
     /// pefile's Var loop ends after its first pass (`var_offset <= var_offset + Length`
     /// always holds), so a VarFileInfo block lists at most one Var.
     fn vars(&self, offset: i64) -> Vec<Var> {
-        let Some(header) = block_header(self.raw, offset) else {
+        let Some(header) = block_header(self.raw, self.start, offset) else {
             return Vec::new();
         };
         let Some(name) = self.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
@@ -315,10 +322,11 @@ impl Pe {
             pe: self,
             data,
             raw,
+            start,
             base,
             budget,
         };
-        let Some(header) = block_header(raw, 0) else {
+        let Some(header) = block_header(raw, start, 0) else {
             return;
         };
         let max_units = self
@@ -338,7 +346,7 @@ impl Pe {
                 key: VS_VERSION_INFO.to_vec(),
             });
         let fixed_offset = after_key(0, VS_VERSION_INFO, base);
-        let Some(fixed) = fixed_file_info(raw, fixed_offset) else {
+        let Some(fixed) = fixed_file_info(raw, start, fixed_offset) else {
             return;
         };
         out.vs_fixedfileinfo.get_or_insert_default().push(fixed);
@@ -347,7 +355,7 @@ impl Pe {
         let mut offset = dword_align(fixed_offset + FIXED_FILE_INFO_SIZE as i64, base);
         loop {
             // pefile returns here without appending this resource's list.
-            let Some(block_info) = block_header(raw, offset) else {
+            let Some(block_info) = block_header(raw, start, offset) else {
                 return;
             };
             let Some(key) = block.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
@@ -388,13 +396,13 @@ mod tests {
 
     #[test]
     fn short_headers_are_none() {
-        assert!(block_header(b"\x01\x00\x02\x00\x03", 0).is_none());
-        let header = block_header(b"\x01\x00\x02\x00\x03\x00", 0).unwrap();
+        assert!(block_header(b"\x01\x00\x02\x00\x03", 0, 0).is_none());
+        let header = block_header(b"\x01\x00\x02\x00\x03\x00", 0, 0).unwrap();
         assert_eq!(
             (header.length, header.value_length, header.type_),
             (1, 2, 3)
         );
-        assert!(fixed_file_info(&[0; 51], 0).is_none());
+        assert!(fixed_file_info(&[0; 51], 0, 0).is_none());
     }
 
     #[test]

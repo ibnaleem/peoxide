@@ -1,16 +1,17 @@
 //! The TLS directory, following pefile's `parse_directory_tls`.
 
 use crate::Pe;
+use crate::layout::{self, Layout};
 
 const TLS_DIRECTORY: usize = 9;
 const MAGIC_PE32_PLUS: u16 = 0x20b;
-const TLS_DIRECTORY_SIZE: usize = 24;
-const TLS_DIRECTORY64_SIZE: usize = 40;
 
 /// IMAGE_TLS_DIRECTORY. The four address fields are 32 bits wide in a PE32 image and 64 bits
 /// in a PE32+ one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TlsDirectory {
+    pub layout: &'static Layout,
+    pub file_offset: i64,
     pub start_address_of_raw_data: u64,
     pub end_address_of_raw_data: u64,
     pub address_of_index: u64,
@@ -27,12 +28,18 @@ fn uint(bytes: &[u8]) -> u64 {
 }
 
 impl TlsDirectory {
-    /// `raw` holds exactly the struct: 24 bytes, or 40 when `wide`.
-    fn read(raw: &[u8], wide: bool) -> Self {
-        let width = if wide { 8 } else { 4 };
+    /// `raw` holds exactly the struct.
+    fn read(raw: &[u8], layout: &'static Layout, file_offset: i64) -> Self {
+        let width = if *layout == layout::TLS_DIRECTORY64 {
+            8
+        } else {
+            4
+        };
         let field = |i: usize| uint(&raw[i * width..(i + 1) * width]);
         let tail = 4 * width;
         TlsDirectory {
+            layout,
+            file_offset,
             start_address_of_raw_data: field(0),
             end_address_of_raw_data: field(1),
             address_of_index: field(2),
@@ -55,15 +62,15 @@ impl Pe {
         if directory.virtual_address == 0 {
             return None;
         }
-        let wide = self.headers.optional_header.magic == MAGIC_PE32_PLUS;
-        let size = if wide {
-            TLS_DIRECTORY64_SIZE
-        } else {
-            TLS_DIRECTORY_SIZE
+        let layout = match self.headers.optional_header.magic {
+            MAGIC_PE32_PLUS => &layout::TLS_DIRECTORY64,
+            _ => &layout::TLS_DIRECTORY,
         };
-        let range = self.data_range(directory.virtual_address as i64, Some(size as i64))?;
+        let size = layout.fixed_size();
+        let rva = directory.virtual_address as i64;
+        let range = self.data_range(rva, Some(size as i64))?;
         let raw = data.get(range).filter(|raw| raw.len() == size)?;
-        Some(TlsDirectory::read(raw, wide))
+        Some(TlsDirectory::read(raw, layout, self.offset_from_rva(rva)?))
     }
 }
 
@@ -147,17 +154,13 @@ mod tests {
     #[test]
     fn is_absent_when_the_struct_is_cut_short() {
         // The last 24 bytes of the file: a whole PE32 struct, but short of a PE32+ one.
-        let rva = parse(DLL)
-            .unwrap()
-            .sections
-            .last()
-            .map(|s| s.virtual_address + s.size_of_raw_data - TLS_DIRECTORY_SIZE as u32);
+        let rva = parse(DLL).unwrap().sections.last().map(|s| {
+            s.virtual_address + s.size_of_raw_data - layout::TLS_DIRECTORY.fixed_size() as u32
+        });
         assert_eq!(tls(&with_tls_entry(DLL, rva.unwrap(), 40)), None);
-        let last = parse(EXE)
-            .unwrap()
-            .sections
-            .last()
-            .map(|s| s.virtual_address + s.size_of_raw_data - TLS_DIRECTORY_SIZE as u32);
+        let last = parse(EXE).unwrap().sections.last().map(|s| {
+            s.virtual_address + s.size_of_raw_data - layout::TLS_DIRECTORY.fixed_size() as u32
+        });
         assert!(tls(&with_tls_entry(EXE, last.unwrap(), 24)).is_some());
     }
 

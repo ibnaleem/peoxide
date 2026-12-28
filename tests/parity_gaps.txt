@@ -8,30 +8,6 @@
 
 # Gaps still to be closed.
 [open]
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_BASERELOC[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_BOUND_IMPORT[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].entry.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].entry.dump_dict()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].entry.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].entry.sizeof()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_DEBUG[].struct.sizeof()
 missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].bound
 missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].hint_name_table_rva
 missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].name_offset
@@ -41,18 +17,6 @@ missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].struct_table
 missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].thunk_offset
 missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].imports[].thunk_rva
 missing * pe.DIRECTORY_ENTRY_DELAY_IMPORT[].struct
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.UnwindCodes[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.UnwindCodes[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.UnwindCodes[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.UnwindCodes[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.dump_dict()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_EXCEPTION[].unwindinfo.sizeof()
 missing * pe.DIRECTORY_ENTRY_EXPORT.name
 missing * pe.DIRECTORY_ENTRY_EXPORT.struct
 missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].address_offset
@@ -68,121 +32,13 @@ missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].struct_table
 missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].thunk_offset
 missing * pe.DIRECTORY_ENTRY_IMPORT[].imports[].thunk_rva
 missing * pe.DIRECTORY_ENTRY_IMPORT[].struct
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].bdd_relocs[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].bdd_relocs[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].bdd_relocs[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].bdd_relocs[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].relocations[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].func_relocs[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].relocations[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.dynamic_relocations[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_LOAD_CONFIG.struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].data.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].data.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].data.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].data.struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].data.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].data.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].data.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].data.struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].directory.struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].directory.struct.sizeof()
 missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].name.rva_ptr
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_RESOURCE.struct.sizeof()
-missing * pe.DIRECTORY_ENTRY_TLS.struct.all_zeroes()
-missing * pe.DIRECTORY_ENTRY_TLS.struct.dump_dict()
-missing * pe.DIRECTORY_ENTRY_TLS.struct.get_file_offset()
-missing * pe.DIRECTORY_ENTRY_TLS.struct.sizeof()
-missing * pe.DOS_HEADER.all_zeroes()
-missing * pe.DOS_HEADER.dump_dict()
-missing * pe.DOS_HEADER.get_file_offset()
-missing * pe.DOS_HEADER.sizeof()
-missing * pe.FILE_HEADER.all_zeroes()
-missing * pe.FILE_HEADER.dump_dict()
-missing * pe.FILE_HEADER.get_file_offset()
-missing * pe.FILE_HEADER.sizeof()
 missing * pe.FileAlignment_Warning
-missing * pe.FileInfo[][].StringTable[].all_zeroes()
-missing * pe.FileInfo[][].StringTable[].dump_dict()
 missing * pe.FileInfo[][].StringTable[].entries_lengths
 missing * pe.FileInfo[][].StringTable[].entries_offsets
-missing * pe.FileInfo[][].StringTable[].get_file_offset()
-missing * pe.FileInfo[][].StringTable[].sizeof()
-missing * pe.FileInfo[][].Var[].all_zeroes()
-missing * pe.FileInfo[][].Var[].dump_dict()
-missing * pe.FileInfo[][].Var[].get_file_offset()
-missing * pe.FileInfo[][].Var[].sizeof()
-missing * pe.FileInfo[][].all_zeroes()
-missing * pe.FileInfo[][].dump_dict()
-missing * pe.FileInfo[][].get_file_offset()
-missing * pe.FileInfo[][].sizeof()
 missing * pe.NT_HEADERS.FILE_HEADER
 missing * pe.NT_HEADERS.OPTIONAL_HEADER
-missing * pe.NT_HEADERS.all_zeroes()
-missing * pe.NT_HEADERS.dump_dict()
-missing * pe.NT_HEADERS.get_file_offset()
-missing * pe.NT_HEADERS.sizeof()
-missing * pe.OPTIONAL_HEADER.DATA_DIRECTORY[].all_zeroes()
-missing * pe.OPTIONAL_HEADER.DATA_DIRECTORY[].dump_dict()
-missing * pe.OPTIONAL_HEADER.DATA_DIRECTORY[].get_file_offset()
-missing * pe.OPTIONAL_HEADER.DATA_DIRECTORY[].sizeof()
-missing * pe.OPTIONAL_HEADER.all_zeroes()
-missing * pe.OPTIONAL_HEADER.dump_dict()
-missing * pe.OPTIONAL_HEADER.get_file_offset()
-missing * pe.OPTIONAL_HEADER.sizeof()
 missing * pe.SectionAlignment_Warning
-missing * pe.VS_FIXEDFILEINFO[].all_zeroes()
-missing * pe.VS_FIXEDFILEINFO[].dump_dict()
-missing * pe.VS_FIXEDFILEINFO[].get_file_offset()
-missing * pe.VS_FIXEDFILEINFO[].sizeof()
-missing * pe.VS_VERSIONINFO[].all_zeroes()
-missing * pe.VS_VERSIONINFO[].dump_dict()
-missing * pe.VS_VERSIONINFO[].get_file_offset()
-missing * pe.VS_VERSIONINFO[].sizeof()
 missing * pe.dump_dict()
 missing * pe.dump_info()
 missing * pe.dynamic_relocation_format_by_symbol
@@ -194,13 +50,9 @@ missing * pe.sections[].Misc
 missing * pe.sections[].Misc_PhysicalAddress
 missing * pe.sections[].PointerToRawData_adj
 missing * pe.sections[].VirtualAddress_adj
-missing * pe.sections[].all_zeroes()
-missing * pe.sections[].dump_dict()
-missing * pe.sections[].get_file_offset()
 missing * pe.sections[].next_section_virtual_address
 missing * pe.sections[].section_max_addr
 missing * pe.sections[].section_min_addr
-missing * pe.sections[].sizeof()
 
 # Differences peoxide keeps on purpose, each with its reason.
 [deliberate]
@@ -209,7 +61,15 @@ missing * pe.sections[].sizeof()
 length crafted/bound_shared_names.dll pe.DIRECTORY_ENTRY_BOUND_IMPORT 1x pefile 8000 peoxide 258
 
 # Debug records that overlap in the file share one copy limit, the file's size. Names and data
-# past it read as None (peoxide-core/src/debug.rs).
+# past it read as None (peoxide-core/src/debug.rs), and sizes and dumps leave them out.
+length crafted/shared_codeview.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.dump() 297x pefile 10 peoxide 9
+length crafted/shared_misc.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.dump() 297x pefile 7 peoxide 6
+value crafted/shared_codeview.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.__str__() 297x pefile '[CV_INFO_PDB70]\n0x400      0x0   CvSig... (4593 characters, crc32 c3c9dbf6) peoxide '[CV_INFO_PDB70]\n0x400      0x0   CvSig... (471 characters, crc32 3a43a834)
+value crafted/shared_codeview.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.dump_dict() 297x pefile {'Structure': 'CV_INFO_PDB70', 'CvSignat... (4719 characters, crc32 96b1557d) peoxide {'Structure': 'CV_INFO_PDB70', 'CvSignat... (583 characters, crc32 48f2ff77)
+value crafted/shared_codeview.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.sizeof() 297x pefile 4096 peoxide 24
+value crafted/shared_misc.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.__str__() 297x pefile '[IMAGE_DEBUG_MISC]\n0x400      0x0   Da... (4454 characters, crc32 6b2e9296) peoxide '[IMAGE_DEBUG_MISC]\n0x400      0x0   Da... (320 characters, crc32 67b350bb)
+value crafted/shared_misc.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.dump_dict() 297x pefile {'Structure': 'IMAGE_DEBUG_MISC', 'DataT... (4472 characters, crc32 8fce9b9f) peoxide {'Structure': 'IMAGE_DEBUG_MISC', 'DataT... (331 characters, crc32 b0c975af)
+value crafted/shared_misc.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.sizeof() 297x pefile 4096 peoxide 12
 value crafted/shared_codeview.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.PdbFileName 297x pefile b'pppppppppppppppppppppppppppppppppppppp... (4075 characters, crc32 7dfe79da) peoxide None
 value crafted/shared_misc.dll pe.DIRECTORY_ENTRY_DEBUG[].entry.Data 297x pefile b'mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm... (4087 characters, crc32 598e1359) peoxide None
 

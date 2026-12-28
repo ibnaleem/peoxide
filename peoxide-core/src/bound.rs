@@ -15,6 +15,7 @@ const ENTRY_SIZE: usize = 8;
 const MAX_NAME_LENGTH: usize = 256;
 
 pub struct BoundImportDescriptor {
+    pub file_offset: i64,
     pub time_date_stamp: u32,
     pub offset_module_name: u16,
     pub number_of_module_forwarder_refs: u16,
@@ -24,6 +25,7 @@ pub struct BoundImportDescriptor {
 }
 
 pub struct BoundForwarderRef {
+    pub file_offset: i64,
     pub time_date_stamp: u32,
     pub offset_module_name: u16,
     pub reserved: u16,
@@ -92,16 +94,19 @@ impl Pe {
             {
                 break;
             }
+            let file_offset = at as i64;
             at += ENTRY_SIZE;
             let room = self.room_after(at as i64)?;
             let mut entries = Vec::new();
             for _ in 0..(number_of_module_forwarder_refs as i64).min(room / ENTRY_SIZE as i64) {
                 let (time_date_stamp, offset_module_name, reserved) = entry(data, at)?;
+                let file_offset = at as i64;
                 at += ENTRY_SIZE;
                 let Some(name) = name_at(offset_module_name) else {
                     break;
                 };
                 entries.push(BoundForwarderRef {
+                    file_offset,
                     time_date_stamp,
                     offset_module_name,
                     reserved,
@@ -110,6 +115,7 @@ impl Pe {
             }
             match name_at(offset_module_name) {
                 Some(name) if !name.is_empty() => descriptors.push(BoundImportDescriptor {
+                    file_offset,
                     time_date_stamp,
                     offset_module_name,
                     number_of_module_forwarder_refs,
