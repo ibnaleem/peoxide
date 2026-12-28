@@ -100,7 +100,7 @@ pefile code runs unchanged. They have no effect.
 | `VS_VERSIONINFO`, `VS_FIXEDFILEINFO`, `FileInfo` | Version information from RT_VERSION, as in pefile. `VS_VERSIONINFO` entries have `Length`, `ValueLength`, `Type` and `Key`. `VS_FIXEDFILEINFO` entries have the 13 fixed fields, from `Signature` to `FileDateLS`. `FileInfo` holds one list per version resource of StringFileInfo and VarFileInfo blocks, each with `Length`, `ValueLength`, `Type` and `Key`. A StringFileInfo block has `StringTable`, whose tables have `LangID` and `entries` (a dict of bytes to bytes). A VarFileInfo block has `Var`, whose entries have `entry` (for example `{b'Translation': '0x0409 0x04b0'}`). Like pefile, these attributes are missing when the file has no readable version information, so check with `hasattr`. |
 | `RICH_HEADER` | The decoded Rich header, with `checksum`, `values` (flattened `comp_id, count` pairs), `key`, `raw_data` and `clear_data`, or `None` when the file has none. |
 | `DIRECTORY_ENTRY_EXPORT` | Has `symbols`, a list where each symbol has `name` (bytes or `None`), `ordinal`, `address` (RVA) and `forwarder` (bytes or `None`). |
-| `PE_TYPE` | `0x10b` for PE32 or `0x20b` for PE32+, the same value as `OPTIONAL_HEADER.Magic`. |
+| `PE_TYPE` | `0x10b` for PE32 or `0x20b` for PE32+, and `None` when `OPTIONAL_HEADER.Magic` is anything else. |
 | `__data__` | The whole file as `bytes`. |
 
 Flags read as booleans, as in pefile. `FILE_HEADER.IMAGE_FILE_DLL`,
