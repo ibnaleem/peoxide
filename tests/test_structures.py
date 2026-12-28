@@ -86,11 +86,8 @@ def test_the_fixtures_hold_every_kind_of_structure():
     kinds = {theirs.name for name in FILES for theirs, _ in fixture_structures(name)}
     formats = {value[0] for name, value in vars(pefile.PE).items() if name.endswith("_format__")}
     assert formats - kinds == {
-        # peoxide has no `struct` for these yet.
+        # peoxide has no `struct` for this yet.
         "IMAGE_EXPORT_DIRECTORY",
-        "IMAGE_IMPORT_DESCRIPTOR",
-        "IMAGE_DELAY_IMPORT_DESCRIPTOR",
-        "IMAGE_THUNK_DATA",
         # pefile reads or defines these, but no PE holds one.
         "IMAGE_DATA_DIRECTORY",  # each is renamed after its place in the list
         "IMAGE_DYNAMIC_RELOCATION_TABLE",
