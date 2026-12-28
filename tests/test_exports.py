@@ -179,6 +179,14 @@ def test_long_names_that_share_a_start_are_not_repeats():
     assert [name for name, *_ in exports(peoxide.PE(data=data))] == names
 
 
+def test_keeps_a_long_forwarder_whose_name_is_refused():
+    """The name table and the ordinal-only pass both reach the function, but it is one export."""
+    text = b"F" * 0x2000
+    start = DIRECTORY + 40 + 4 + len(b"Bad Name\0")
+    data = export_dll([(b"Bad Name\0" + text, 0)], [start], size=0x4000)
+    assert assert_same_exports(data) == [(None, 1, start, text)]
+
+
 def test_keeps_the_exports_pefile_stops_within():
     """pefile stops at a repeated function before it sees that the table runs off the headers."""
     count = 130
