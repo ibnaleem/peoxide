@@ -10,6 +10,8 @@ pub use exception::{
     AllocLarge, Epilog, Exceptions, RuntimeFunction, Trailer, UNW_FLAG_CHAININFO,
     UNW_FLAG_EHANDLER, UNW_FLAG_UHANDLER, UnwindBody, UnwindCode, UnwindInfo, UnwindOp,
 };
+mod exports;
+pub use exports::ExportSymbol;
 mod headers;
 mod imphash;
 mod imports;
@@ -35,8 +37,6 @@ pub use imphash::ordinal_name;
 pub use rich::RichHeader;
 pub use version::{BlockHeader, FileInfo, FixedFileInfo, StringTable, Var, Version, VersionInfo};
 
-use goblin::pe::export::ExportDirectoryTable;
-use goblin::pe::options::ParseOptions;
 use goblin::pe::{characteristic, subsystem};
 
 pub struct Pe {
@@ -71,15 +71,6 @@ pub struct ImportSymbol {
     pub ordinal: Option<u16>,
     /// Virtual address of the symbol's IAT slot (image base + RVA), as pefile reports it.
     pub address: u64,
-}
-
-pub struct ExportSymbol {
-    pub name: Option<Vec<u8>>,
-    /// OrdinalBase + index, which pefile does not wrap at 2**32.
-    pub ordinal: u64,
-    /// RVA of the exported code/data, or of the forwarder string.
-    pub address: u32,
-    pub forwarder: Option<Vec<u8>>,
 }
 
 /// Imports that mark an image as a kernel-mode driver (pefile's heuristic).
@@ -128,9 +119,8 @@ impl Pe {
 
 pub fn parse(data: &[u8]) -> Result<Pe, Error> {
     let headers = headers::parse(data)?;
-    let section_table = headers::sections(data, &headers)?;
+    let mut sections = headers::sections(data, &headers)?;
     let optional_header_offset = headers.dos_header.e_lfanew as usize + 24;
-    let mut sections = section_table.clone();
     // pefile orders sections by VirtualAddress, not by section-table position.
     sections.sort_by_key(|s| s.virtual_address);
     let mut pe = Pe {
@@ -149,10 +139,7 @@ pub fn parse(data: &[u8]) -> Result<Pe, Error> {
         version: Version::default(),
     };
     // These directories are read through RVAs, which need the section layouts above.
-    let export_table = pe.headers.optional_header.data_directory.first().copied();
-    if let Some(table) = export_table.filter(|&table| table != DataDirectory::default()) {
-        pe.exports = exports(&pe, data, &section_table, table, &ParseOptions::default());
-    }
+    pe.exports = pe.parse_exports(data);
     (pe.imports, pe.delay_imports) = pe.parse_import_directories(data);
     pe.debug = pe.parse_debug_directory(data);
     pe.resources = pe.parse_resources(data);
@@ -166,106 +153,6 @@ fn iat_slot_address(image_base: u64, iat_rva: u64, index: usize, thunk_size: usi
     image_base
         .saturating_add(iat_rva)
         .saturating_add((index as u64).saturating_mul(thunk_size as u64))
-}
-
-/// Named exports in name-table order, then ordinal-only exports, matching pefile.
-fn exports(
-    pe: &Pe,
-    data: &[u8],
-    sections: &[Section],
-    table: DataDirectory,
-    opts: &ParseOptions,
-) -> Vec<ExportSymbol> {
-    let file_alignment = pe.headers.optional_header.file_alignment;
-    let bytes_at = |rva: u32| {
-        goblin::pe::utils::find_offset(rva as usize, sections, file_alignment, opts)
-            .and_then(|offset| data.get(offset..))
-    };
-    // goblin ignores an export directory it cannot read, and so does pefile.
-    let Some(directory) =
-        bytes_at(table.virtual_address).and_then(|b| ExportDirectoryTable::parse(b, 0).ok())
-    else {
-        return Vec::new();
-    };
-    // pefile reads each table up to the end of its section's data, whatever its count says.
-    let entries = |rva: u32, count: u32, size: usize| {
-        let bytes = bytes_at(rva).unwrap_or_default();
-        let count = (count as usize)
-            .min(bytes.len() / size)
-            .min(export_table_bytes(pe, rva) / size);
-        bytes[..count * size].chunks_exact(size)
-    };
-    let dword = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-    let names: Vec<u32> = entries(
-        directory.name_pointer_rva,
-        directory.number_of_name_pointers,
-        4,
-    )
-    .map(dword)
-    .collect();
-    let ordinals: Vec<usize> = entries(
-        directory.ordinal_table_rva,
-        directory.number_of_name_pointers,
-        2,
-    )
-    .map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])))
-    .collect();
-    let addresses: Vec<u32> = entries(
-        directory.export_address_table_rva,
-        directory.address_table_entries,
-        4,
-    )
-    .map(dword)
-    .collect();
-
-    let c_string_at = |rva: u32| {
-        let bytes = bytes_at(rva)?;
-        let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-        Some(bytes[..end].to_vec())
-    };
-    let forwarders =
-        u64::from(table.virtual_address)..u64::from(table.virtual_address) + u64::from(table.size);
-    let symbol = |index: usize, name: Option<Vec<u8>>| {
-        let address = addresses[index];
-        (address != 0).then(|| ExportSymbol {
-            name,
-            ordinal: u64::from(directory.ordinal_base).saturating_add(index as u64),
-            address,
-            forwarder: forwarders
-                .contains(&u64::from(address))
-                .then(|| c_string_at(address))
-                .flatten(),
-        })
-    };
-
-    let mut named = vec![false; addresses.len()];
-    let mut symbols = Vec::new();
-    for (i, &name_rva) in names.iter().enumerate() {
-        // pefile drops the whole directory at an ordinal outside the address table.
-        let Some(seen) = ordinals.get(i).and_then(|&index| named.get_mut(index)) else {
-            return Vec::new();
-        };
-        *seen = true;
-        symbols.extend(symbol(ordinals[i], c_string_at(name_rva)));
-    }
-    symbols.extend(
-        (0..addresses.len())
-            .filter(|&i| !named[i])
-            .filter_map(|i| symbol(i, None)),
-    );
-    symbols
-}
-
-/// How many bytes pefile reads from an export table at `rva`: those before the end of its
-/// section's data, or the file size outside every section.
-fn export_table_bytes(pe: &Pe, rva: u32) -> usize {
-    let Some(i) = pe.section_by_rva(i64::from(rva)) else {
-        return pe.file_size;
-    };
-    let section = &pe.sections[i];
-    let range = pe.layouts[i].data_range(section, None, None, false);
-    let end = i64::from(section.virtual_address) + clamp(range, pe.file_size).len() as i64;
-    usize::try_from(end - i64::from(rva)).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -307,20 +194,11 @@ mod tests {
         assert_eq!(
             exports,
             [
-                (Some(&b"Alpha"[..]), 1, 0x1000),
-                (Some(&b"Gamma"[..]), 3, 0x1008),
-                (None, 2, 0x1004)
+                (Some(&b"Alpha"[..]), 1, Some(0x1000)),
+                (Some(&b"Gamma"[..]), 3, Some(0x1008)),
+                (None, 2, Some(0x1004))
             ]
         );
-    }
-
-    #[test]
-    fn reads_an_export_address_table_larger_than_the_file_to_its_section_end() {
-        let pe = parse(include_bytes!("../../tests/fixtures/huge_export_count.dll")).unwrap();
-        let exports: Vec<_> = pe.exports.iter().map(|e| (e.ordinal, e.address)).collect();
-        // pefile reports 18: the two real exports, then the nonzero dwords after the table.
-        assert_eq!(exports.len(), 18);
-        assert_eq!(exports[..2], [(1, 0x1000), (2, 0x1004)]);
     }
 
     #[test]

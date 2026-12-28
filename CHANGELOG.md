@@ -14,7 +14,7 @@ peoxide has not been released yet. Everything below is on `main`.
 - Sections: section parsing with `get_data`, `get_entropy`, hashes and `contains_*` helpers. The list ends where pefile's does: before a section header that is all zeros or has three faults, and after 2,048 sections.
 - Address helpers: `get_data`, RVA and file offset conversion, section lookup and overlay detection.
 - Imports: `DIRECTORY_ENTRY_IMPORT`.
-- Exports: `DIRECTORY_ENTRY_EXPORT`, rebuilt from the raw export tables so ordinals and ordinal-only exports are kept.
+- Exports: `DIRECTORY_ENTRY_EXPORT`, rebuilt from the raw export tables so ordinals and ordinal-only exports are kept. Damaged tables are read as far as pefile reads them: the name table ends at a name with characters pefile refuses or at one repeated more than ten times, and `address` is `None` for a function the table has no data for.
 - Hashes: `get_imphash()` and `get_exphash()`, MD5 by default with an `algorithm=` argument.
 - Delay imports: `DIRECTORY_ENTRY_DELAY_IMPORT`.
 - Debug: `DIRECTORY_ENTRY_DEBUG` with CodeView, MISC and EX DLL characteristics entries.
