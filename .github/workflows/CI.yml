@@ -47,8 +47,15 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - name: Test on the synthetic fixtures
         run: cargo test -p peoxide-core
+      - name: Python tests (those that need Windows system files are skipped)
+        run: |
+          pip install . pefile==2024.8.26 pytest
+          pytest -q -rs tests
 
   linux:
     runs-on: ${{ matrix.platform.runner }}

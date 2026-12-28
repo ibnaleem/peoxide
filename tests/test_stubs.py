@@ -13,9 +13,11 @@ import peoxide
 STUB = Path(__file__).parent.parent / "peoxide.pyi"
 WINDIR = Path(os.environ.get("WINDIR", r"C:\Windows"))
 FIXTURES = Path(__file__).parent / "fixtures"
-SAMPLES = [
-    WINDIR / "System32" / "kernel32.dll",
-    WINDIR / "System32" / "user32.dll",
+SYSTEM = [WINDIR / "System32" / name for name in ("kernel32.dll", "user32.dll")]
+SYSTEM = [path for path in SYSTEM if path.exists()]
+# Classes that no fixture produces, only the system DLLs above.
+SYSTEM_ONLY = {"ExDllCharacteristics", "RichHeader"}
+SAMPLES = SYSTEM + [
     FIXTURES / "sample64.dll",
     FIXTURES / "sample32.exe",
     # Every unwind code layout, which the system DLLs above do not all have.
@@ -24,6 +26,8 @@ SAMPLES = [
     FIXTURES / "load_config64.dll",
     FIXTURES / "bound_imports.dll",
     FIXTURES / "debug_misc32.exe",
+    # Named resource entries.
+    FIXTURES / "crafted" / "shared_resource_names.dll",
 ]
 
 
@@ -70,7 +74,7 @@ def runtime_classes():
             walk(value)
 
     # Held until the walk ends, so a freed object's id cannot be reused and look already seen.
-    pes = [peoxide.PE(str(path)) for path in SAMPLES if path.exists()]
+    pes = [peoxide.PE(str(path)) for path in SAMPLES]
     for pe in pes:
         walk(pe)
     found.pop("PE", None)
@@ -79,7 +83,7 @@ def runtime_classes():
 
 def test_private_stub_classes_match_runtime():
     stub, runtime = stub_attributes(), runtime_classes()
-    assert set(stub) == set(runtime)
+    assert set(runtime) == (set(stub) if SYSTEM else set(stub) - SYSTEM_ONLY)
     for name, (cls, names) in runtime.items():
         assert names <= stub[name], f"attributes missing from _{name}"
         # Attributes no sample produced must still be defined on the class.
