@@ -1,0 +1,264 @@
+"""Check that peoxide's known gaps from pefile are exactly the ones in tests/parity_gaps.txt.
+
+Usage: python scripts/parity_walk.py [--prune]
+
+Parses every file in tests/fixtures with both libraries and walks pefile's whole object tree,
+so a name or value peoxide lacks shows up without anyone listing the fields to compare.
+Exits with 1 and prints the lines to add and delete when the list and the walk disagree.
+
+--prune deletes the lines whose gap is gone. It never adds one, so a new gap always needs a
+person to fix it or list it.
+"""
+
+import argparse
+import inspect
+import sys
+import zlib
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import pefile
+
+import peoxide
+
+TESTS = Path(__file__).resolve().parent.parent / "tests"
+FIXTURES = TESTS / "fixtures"
+GAP_LIST = TESTS / "parity_gaps.txt"
+
+MISSING = object()
+SCALARS = (int, float, str, bytes, bytearray, type(None))
+DIRECTORIES = [name.replace("IMAGE_", "", 1) for name in pefile.DIRECTORY_ENTRY if isinstance(name, str)]
+STRUCTURE_METHODS = ["sizeof", "get_file_offset", "all_zeroes", "dump_dict"]
+PE_METHODS = [
+    "get_warnings",
+    "get_imphash",
+    "get_exphash",
+    "get_rich_header_hash",
+    "get_overlay_data_start_offset",
+    "generate_checksum",
+    "is_exe",
+    "is_dll",
+    "is_driver",
+    "dump_dict",
+    "dump_info",
+    "get_resources_strings",
+]
+
+
+def read(obj, name):
+    return getattr(obj, name, MISSING)
+
+
+def call(obj, name):
+    method = read(obj, name)
+    if method is MISSING:
+        return MISSING
+    try:
+        return method()
+    except Exception as error:
+        return f"raises {type(error).__name__}"
+
+
+def children(obj):
+    """Public attribute names pefile gives this object, whatever class it is."""
+    names = set(getattr(obj, "__dict__", ())) | set(getattr(type(obj), "__slots__", ()))
+    names |= {name for name, value in inspect.getmembers(type(obj)) if isinstance(value, property)}
+    if isinstance(obj, pefile.Structure):
+        names -= {"name", "next_entry"}  # bookkeeping, not file contents
+        names |= {name for keys in obj.__keys__ for name in keys}
+    names -= {"pe", "parent"}  # links back up the tree
+    return sorted(n for n in names if not n.startswith(("_", "~")))  # "~": packed bitfield units
+
+
+def describe(value):
+    if value is MISSING:
+        return "undefined"
+    if not isinstance(value, (*SCALARS, dict)):
+        return type(value).__name__  # the repr of an object can hold its address
+    text = ascii(value)
+    if len(text) <= 80:
+        return text
+    return f"{text[:40]}... ({len(text)} characters, crc32 {zlib.crc32(text.encode()):08x})"
+
+
+def typed(value):
+    """The value with the type of every part and the order of dicts, so that `1 == 1.0` or a
+    reordering cannot pass."""
+    if isinstance(value, dict):
+        return dict, [(typed(k), typed(v)) for k, v in value.items()]
+    if isinstance(value, (list, tuple)):
+        return type(value), [typed(v) for v in value]
+    return type(value), value
+
+
+class Walk:
+    """The gaps found so far, as (kind, path, detail). List indexes are left out of paths."""
+
+    def __init__(self):
+        self.gaps = []
+        self.present = set()  # paths peoxide has
+        self.compared = 0
+        self.visited = {}  # ids of a compared pair -> the pair; holding it keeps the ids from being reused
+
+    def gap(self, kind, path, theirs, ours):
+        self.gaps.append((kind, path, f"pefile {describe(theirs)} peoxide {describe(ours)}"))
+
+    def compare(self, theirs, ours, path):
+        if ours is MISSING:
+            if theirs is not MISSING:
+                self.gap("missing", path, theirs, ours)
+            return
+        self.present.add(path)
+        if theirs is MISSING:
+            # README: where pefile leaves an absent directory undefined, peoxide's is empty.
+            if getattr(ours, "symbols", ours):
+                self.gap("extra", path, theirs, ours)
+        elif isinstance(theirs, SCALARS):
+            self.compared += 1
+            if type(theirs) is not type(ours) or theirs != ours:
+                self.gap("value", path, theirs, ours)
+        elif isinstance(theirs, dict):
+            self.compared += 1
+            if typed(theirs) != typed(ours):
+                self.gap("value", path, theirs, ours)
+        elif isinstance(theirs, (list, tuple)):
+            self.compare_items(theirs, ours, path)
+        elif (id(theirs), id(ours)) not in self.visited:
+            self.visited[id(theirs), id(ours)] = theirs, ours
+            self.compare_object(theirs, ours, path)
+
+    def compare_items(self, theirs, ours, path):
+        try:
+            ours = list(ours)
+        except TypeError:
+            return self.gap("value", path, theirs, ours)
+        if len(theirs) != len(ours):
+            self.gap("length", path, len(theirs), len(ours))
+        for a, b in zip(theirs, ours):
+            self.compare(a, b, f"{path}[]")
+
+    def compare_object(self, theirs, ours, path):
+        for name in children(theirs):
+            value = read(ours, name)
+            if name == "name" and value is None and getattr(theirs, "import_by_ordinal", False):
+                continue  # README: ordinal imports from OLEAUT32 and WS2_32 keep name None
+            self.compare(read(theirs, name), value, f"{path}.{name}")
+        if isinstance(theirs, pefile.Structure):
+            for name in STRUCTURE_METHODS:
+                self.compare(call(theirs, name), call(ours, name), f"{path}.{name}()")
+
+
+def parse(library, data):
+    try:
+        return library.PE(data=data)
+    except library.PEFormatError:
+        return None
+
+
+def walk_bytes(data):
+    walk = Walk()
+    theirs, ours = parse(pefile, data), parse(peoxide, data)
+    if theirs is None or ours is None:
+        walk.compare(theirs, ours, "pe")
+        return walk
+    walk.compare_object(theirs, ours, "pe")
+    for name in DIRECTORIES:
+        if read(theirs, name) is MISSING:
+            walk.compare(MISSING, read(ours, name), f"pe.{name}")
+    for name in PE_METHODS:
+        source = theirs
+        if name == "generate_checksum":
+            # After a full parse pefile writes unwind records back changed, or fails to write them.
+            source = pefile.PE(data=data, fast_load=True)
+        walk.compare(call(source, name), call(ours, name), f"pe.{name}()")
+    return walk
+
+
+def walk_fixture(name):
+    walk = walk_bytes((FIXTURES / name).read_bytes())
+    return walk.gaps, walk.present, walk.compared
+
+
+def gap_lines(gaps, present):
+    """The gaps as list lines. `gaps` maps a fixture to what its walk found, `present` holds the
+    paths peoxide has on any fixture. A name it has on none takes one line, with `*` as the
+    fixture; every other gap names its fixture, so the same path going wrong elsewhere is new."""
+    lines = set()
+    for fixture, found in gaps.items():
+        for (kind, path, detail), count in Counter(found).items():
+            if kind == "missing" and path not in present:
+                lines.add(f"missing * {path}")
+            else:
+                lines.add(f"{kind} {fixture} {path} {count}x {detail}")
+    return lines
+
+
+def listed_lines(text):
+    """The lines of each section of the gap list, without comments and blank lines."""
+    sections = {"open": set(), "deliberate": set()}
+    lines = None
+    for line in filter(None, map(str.strip, text.splitlines())):
+        if line.startswith("["):
+            lines = sections[line.strip("[]")]
+        elif not line.startswith("#"):
+            lines.add(line)
+    return sections
+
+
+def mismatch(found, listed):
+    """What to change so that the list matches the walk, or an empty string."""
+    new, gone = sorted(found - listed), sorted(listed - found)
+    report = []
+    if new:
+        report.append(
+            f"New gaps ({len(new)}). Fix peoxide, or add these lines to tests/{GAP_LIST.name}, under [open], or"
+            " under [deliberate] with the reason:"
+        )
+        report += [f"+ {line}" for line in new]
+    if gone:
+        report.append(
+            f"Closed gaps ({len(gone)}). Delete these lines from tests/{GAP_LIST.name}, by hand or with"
+            " scripts/parity_walk.py --prune:"
+        )
+        report += [f"- {line}" for line in gone]
+    return "\n".join(report)
+
+
+def prune(text, found):
+    """The gap list without the lines whose gap is gone."""
+    sections = listed_lines(text)
+    gone = (sections["open"] | sections["deliberate"]) - found
+    return "".join(line for line in text.splitlines(keepends=True) if line.strip() not in gone)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--prune", action="store_true", help="delete the lines whose gap is gone")
+    args = parser.parse_args()
+    fixtures = sorted(p.relative_to(FIXTURES).as_posix() for p in FIXTURES.rglob("*") if p.is_file())
+    # pefile is pure Python, so threads would serialise on the GIL; processes run it in parallel.
+    with ProcessPoolExecutor() as pool:
+        walks = dict(zip(fixtures, pool.map(walk_fixture, fixtures)))
+    present = set().union(*(paths for _, paths, _ in walks.values()))
+    found = gap_lines({fixture: gaps for fixture, (gaps, _, _) in walks.items()}, present)
+
+    text = GAP_LIST.read_text(encoding="ascii")
+    if args.prune:
+        text = prune(text, found)
+        with GAP_LIST.open("w", encoding="ascii", newline="\n") as file:
+            file.write(text)
+    sections = listed_lines(text)
+    compared = sum(count for _, _, count in walks.values())
+    print(
+        f"{len(walks)} files, {compared:,} values compared, "
+        f"{len(sections['open'])} open and {len(sections['deliberate'])} deliberate gaps listed"
+    )
+    report = mismatch(found, sections["open"] | sections["deliberate"])
+    if report:
+        print(report)
+    return bool(report)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

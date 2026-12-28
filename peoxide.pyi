@@ -4,7 +4,7 @@ peoxide; they name the types of PE's attributes."""
 import os
 from collections.abc import Iterable
 from types import TracebackType
-from typing import Any, final
+from typing import Any, Final, final
 
 from typing_extensions import Self
 
@@ -14,17 +14,68 @@ __all__ = [
     "DLL_CHARACTERISTICS",
     "EX_DLL_CHARACTERISTICS",
     "IMAGE_CHARACTERISTICS",
+    "IMAGE_DOSZM_SIGNATURE",
+    "IMAGE_DOS_SIGNATURE",
+    "IMAGE_LE_SIGNATURE",
+    "IMAGE_LX_SIGNATURE",
+    "IMAGE_NE_SIGNATURE",
+    "IMAGE_NT_SIGNATURE",
+    "IMAGE_NUMBEROF_DIRECTORY_ENTRIES",
+    "IMAGE_ORDINAL_FLAG",
+    "IMAGE_ORDINAL_FLAG64",
+    "IMAGE_TE_SIGNATURE",
     "LANG",
     "MACHINE_TYPE",
+    "MAX_DLL_LENGTH",
+    "MAX_IMPORT_NAME_LENGTH",
+    "MAX_IMPORT_SYMBOLS",
+    "MAX_RESOURCE_DEPTH",
+    "MAX_RESOURCE_ENTRIES",
+    "MAX_SECTIONS",
+    "MAX_STRING_LENGTH",
+    "MAX_SYMBOL_EXPORT_COUNT",
+    "MAX_SYMBOL_NAME_LENGTH",
+    "MIN_VALID_FILE_ALIGNMENT",
+    "OPTIONAL_HEADER_MAGIC_PE",
+    "OPTIONAL_HEADER_MAGIC_PE_PLUS",
     "PE",
     "PEFormatError",
     "REGISTERS",
     "RELOCATION_TYPE",
     "RESOURCE_TYPE",
     "SECTION_CHARACTERISTICS",
+    "SECTOR_SIZE",
+    "STRUCT_SIZEOF_TYPES",
     "SUBLANG",
     "SUBSYSTEM_TYPE",
     "UNWIND_INFO_FLAGS",
+    "UWOP_ALLOC_LARGE",
+    "UWOP_ALLOC_SMALL",
+    "UWOP_EPILOG",
+    "UWOP_PUSH_MACHFRAME",
+    "UWOP_PUSH_NONVOL",
+    "UWOP_SAVE_NONVOL",
+    "UWOP_SAVE_NONVOL_FAR",
+    "UWOP_SAVE_XMM128",
+    "UWOP_SAVE_XMM128_FAR",
+    "UWOP_SET_FPREG",
+    "allowed_filename",
+    "allowed_function_name",
+    "debug_types",
+    "directory_entry_types",
+    "dll_characteristics",
+    "ex_dll_characteristics",
+    "fast_load",
+    "image_characteristics",
+    "lang",
+    "machine_types",
+    "registers",
+    "relocation_types",
+    "resource_type",
+    "section_characteristics",
+    "sublang",
+    "subsystem_types",
+    "unwind_info_flags",
 ]
 
 class PEFormatError(Exception): ...
@@ -45,6 +96,62 @@ RESOURCE_TYPE: dict[str | int, str | int]
 LANG: dict[str | int, str | int]
 # Names map to values; values map to the list of names that share them.
 SUBLANG: dict[str | int, int | list[str]]
+# The (name, value) pairs each table is built from.
+directory_entry_types: list[tuple[str, int]]
+image_characteristics: list[tuple[str, int]]
+section_characteristics: list[tuple[str, int]]
+debug_types: list[tuple[str, int]]
+subsystem_types: list[tuple[str, int]]
+machine_types: list[tuple[str, int]]
+relocation_types: list[tuple[str, int]]
+dll_characteristics: list[tuple[str, int]]
+ex_dll_characteristics: list[tuple[str, int]]
+unwind_info_flags: list[tuple[str, int]]
+registers: list[tuple[str, int]]
+resource_type: list[tuple[str, int]]
+lang: list[tuple[str, int]]
+sublang: list[tuple[str, int]]
+
+# Final, because peoxide never reads these back: assigning to one does not change parsing.
+MAX_STRING_LENGTH: Final[int]
+MAX_IMPORT_SYMBOLS: Final[int]
+MAX_IMPORT_NAME_LENGTH: Final[int]
+MAX_DLL_LENGTH: Final[int]
+MAX_SYMBOL_NAME_LENGTH: Final[int]
+MAX_SECTIONS: Final[int]
+MAX_RESOURCE_ENTRIES: Final[int]
+MAX_RESOURCE_DEPTH: Final[int]
+MAX_SYMBOL_EXPORT_COUNT: Final[int]
+IMAGE_DOS_SIGNATURE: Final[int]
+IMAGE_DOSZM_SIGNATURE: Final[int]
+IMAGE_NE_SIGNATURE: Final[int]
+IMAGE_LE_SIGNATURE: Final[int]
+IMAGE_LX_SIGNATURE: Final[int]
+IMAGE_TE_SIGNATURE: Final[int]
+IMAGE_NT_SIGNATURE: Final[int]
+IMAGE_NUMBEROF_DIRECTORY_ENTRIES: Final[int]
+IMAGE_ORDINAL_FLAG: Final[int]
+IMAGE_ORDINAL_FLAG64: Final[int]
+OPTIONAL_HEADER_MAGIC_PE: Final[int]
+OPTIONAL_HEADER_MAGIC_PE_PLUS: Final[int]
+MIN_VALID_FILE_ALIGNMENT: Final[int]
+SECTOR_SIZE: Final[int]
+UWOP_PUSH_NONVOL: Final[int]
+UWOP_ALLOC_LARGE: Final[int]
+UWOP_ALLOC_SMALL: Final[int]
+UWOP_SET_FPREG: Final[int]
+UWOP_SAVE_NONVOL: Final[int]
+UWOP_SAVE_NONVOL_FAR: Final[int]
+UWOP_EPILOG: Final[int]
+UWOP_SAVE_XMM128: Final[int]
+UWOP_SAVE_XMM128_FAR: Final[int]
+UWOP_PUSH_MACHFRAME: Final[int]
+allowed_filename: Final[bytes]
+allowed_function_name: Final[bytes]
+# The size in bytes of each `struct` format character.
+STRUCT_SIZEOF_TYPES: dict[str, int]
+# Accepted so pefile code runs unchanged, and ignored, like PE's argument of the same name.
+fast_load: bool
 
 @final
 class _DosHeader:
