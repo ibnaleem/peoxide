@@ -18,7 +18,28 @@ create_exception!(
 /// Fields hold finished Python objects, so PyO3 exposes them as struct members, which CPython
 /// reads without calling into Rust or allocating. A `u32` field would build a new `int` on
 /// every read.
+///
+/// With a `Structure` after the bindings the class extends it, and `new` returns the object.
 macro_rules! py_class {
+    (
+        $(#[$meta:meta])*
+        $name:ident $([$($option:ident),*])? from $core:ty as ($py:ident, $c:ident), $base:expr => {
+            $($field:ident: $ty:ty = $value:expr),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[pyclass(frozen, get_all, extends = crate::structure::Structure, module = "peoxide" $($(, $option)*)?)]
+        pub(crate) struct $name { $($field: Py<PyAny>),* }
+
+        impl $name {
+            pub(crate) fn new($py: Python<'_>, $c: &$core) -> PyResult<Py<Self>> {
+                let fields = Self {
+                    $($field: { let value: $ty = $value; value.into_py_any($py)? }),*
+                };
+                Py::new($py, (fields, $base))
+            }
+        }
+    };
     (
         $(#[$meta:meta])*
         $name:ident $([$($option:ident),*])? from $core:ty as ($py:ident, $c:ident) {
@@ -49,6 +70,7 @@ mod load_config;
 mod pe;
 mod resource;
 mod section;
+mod structure;
 mod version;
 
 use pe::PE;

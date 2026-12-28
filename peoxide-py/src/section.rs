@@ -1,11 +1,13 @@
+use peoxide_core::layout::SECTION_HEADER;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use crate::structure::Structure;
 use crate::{SaturatingI64, bytes, hexdigest, no_panic};
 
 /// Exposed fields are Python objects for the reason given on `py_class!`.
-#[pyclass(frozen, dict, module = "peoxide")]
+#[pyclass(frozen, dict, extends = Structure, module = "peoxide")]
 pub(crate) struct Section {
     #[pyo3(get)]
     Name: Py<PyBytes>,
@@ -38,23 +40,31 @@ impl Section {
         py: Python<'_>,
         table: &peoxide_core::Section,
         layout: peoxide_core::SectionLayout,
+        header_offset: usize,
         file: &Bound<'_, PyBytes>,
-    ) -> PyResult<Self> {
-        Ok(Section {
-            Name: bytes(py, &table.name),
-            Misc_VirtualSize: table.virtual_size.into_py_any(py)?,
-            VirtualAddress: table.virtual_address.into_py_any(py)?,
-            SizeOfRawData: table.size_of_raw_data.into_py_any(py)?,
-            PointerToRawData: table.pointer_to_raw_data.into_py_any(py)?,
-            PointerToRelocations: table.pointer_to_relocations.into_py_any(py)?,
-            PointerToLinenumbers: table.pointer_to_linenumbers.into_py_any(py)?,
-            NumberOfRelocations: table.number_of_relocations.into_py_any(py)?,
-            NumberOfLinenumbers: table.number_of_linenumbers.into_py_any(py)?,
-            Characteristics: table.characteristics.into_py_any(py)?,
-            table: table.clone(),
-            layout,
-            file: file.clone().unbind(),
-        })
+    ) -> PyResult<Py<Self>> {
+        let header = Structure::new(&SECTION_HEADER, header_offset as i64);
+        Py::new(
+            py,
+            (
+                Section {
+                    Name: bytes(py, &table.name),
+                    Misc_VirtualSize: table.virtual_size.into_py_any(py)?,
+                    VirtualAddress: table.virtual_address.into_py_any(py)?,
+                    SizeOfRawData: table.size_of_raw_data.into_py_any(py)?,
+                    PointerToRawData: table.pointer_to_raw_data.into_py_any(py)?,
+                    PointerToRelocations: table.pointer_to_relocations.into_py_any(py)?,
+                    PointerToLinenumbers: table.pointer_to_linenumbers.into_py_any(py)?,
+                    NumberOfRelocations: table.number_of_relocations.into_py_any(py)?,
+                    NumberOfLinenumbers: table.number_of_linenumbers.into_py_any(py)?,
+                    Characteristics: table.characteristics.into_py_any(py)?,
+                    table: table.clone(),
+                    layout,
+                    file: file.clone().unbind(),
+                },
+                header,
+            ),
+        )
     }
 
     fn data<'a>(

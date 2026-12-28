@@ -7,6 +7,7 @@ use goblin::pe::optional_header::MAGIC_64;
 use goblin::pe::section_table::SIZEOF_SECTION_TABLE;
 
 use crate::address::{SECTOR_MASK, aligned_virtual_address};
+use crate::layout::{self, Layout};
 use crate::{DataDirectory, Error, Section};
 
 const DOS_HEADER_SIZE: usize = 64;
@@ -90,12 +91,27 @@ pub struct Headers {
     pub optional_header: OptionalHeader,
 }
 
+impl OptionalHeader {
+    /// pefile reads any magic but PE32+'s as a PE32 header.
+    pub fn layout(&self) -> &'static Layout {
+        match self.magic {
+            MAGIC_64 => &layout::OPTIONAL_HEADER64,
+            _ => &layout::OPTIONAL_HEADER,
+        }
+    }
+}
+
 impl Headers {
+    pub fn file_header_offset(&self) -> usize {
+        self.dos_header.e_lfanew as usize + NT_SIGNATURE_SIZE
+    }
+
+    pub fn optional_header_offset(&self) -> usize {
+        self.file_header_offset() + FILE_HEADER_SIZE
+    }
+
     pub(crate) fn section_table_offset(&self) -> usize {
-        self.dos_header.e_lfanew as usize
-            + NT_SIGNATURE_SIZE
-            + FILE_HEADER_SIZE
-            + self.file_header.size_of_optional_header as usize
+        self.optional_header_offset() + self.file_header.size_of_optional_header as usize
     }
 }
 

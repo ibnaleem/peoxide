@@ -153,8 +153,21 @@ STRUCT_SIZEOF_TYPES: dict[str, int]
 # Accepted so pefile code runs unchanged, and ignored, like PE's argument of the same name.
 fast_load: bool
 
+class _Structure:
+    """What every structure and section has, as in pefile."""
+
+    @property
+    def name(self) -> str: ...
+    def sizeof(self) -> int: ...
+    def get_file_offset(self) -> int: ...
+    def get_field_absolute_offset(self, field_name: str) -> int: ...
+    def get_field_relative_offset(self, field_name: str) -> int: ...
+    def all_zeroes(self) -> bool: ...
+    def dump(self, indentation: int = 0) -> list[str]: ...
+    def dump_dict(self) -> dict[str, Any]: ...
+
 @final
-class _DosHeader:
+class _DosHeader(_Structure):
     e_magic: int
     e_cblp: int
     e_cp: int
@@ -176,11 +189,11 @@ class _DosHeader:
     e_lfanew: int
 
 @final
-class _NtHeaders:
+class _NtHeaders(_Structure):
     Signature: int
 
 @final
-class _FileHeader:
+class _FileHeader(_Structure):
     Machine: int
     NumberOfSections: int
     TimeDateStamp: int
@@ -206,13 +219,12 @@ class _FileHeader:
     IMAGE_FILE_BYTES_REVERSED_HI: bool
 
 @final
-class _DataDirectory:
-    name: str
+class _DataDirectory(_Structure):
     VirtualAddress: int
     Size: int
 
 @final
-class _OptionalHeader:
+class _OptionalHeader(_Structure):
     Magic: int
     MajorLinkerVersion: int
     MinorLinkerVersion: int
@@ -257,7 +269,7 @@ class _OptionalHeader:
     IMAGE_DLLCHARACTERISTICS_TERMINAL_SERVER_AWARE: bool
 
 @final
-class _Section:
+class _Section(_Structure):
     Name: bytes
     Misc_VirtualSize: int
     VirtualAddress: int
@@ -353,7 +365,7 @@ class _ExportDirData:
     symbols: list[_ExportData]
 
 @final
-class _DebugDirectory:
+class _DebugDirectory(_Structure):
     Characteristics: int
     TimeDateStamp: int
     MajorVersion: int
@@ -364,7 +376,7 @@ class _DebugDirectory:
     PointerToRawData: int
 
 @final
-class _CvInfoPdb70:
+class _CvInfoPdb70(_Structure):
     CvSignature: bytes
     Signature_Data1: int
     Signature_Data2: int
@@ -378,7 +390,7 @@ class _CvInfoPdb70:
     PdbFileName: bytes
 
 @final
-class _ExDllCharacteristics:
+class _ExDllCharacteristics(_Structure):
     ExDllCharacteristics: int
     IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT: bool
     IMAGE_DLLCHARACTERISTICS_EX_CET_COMPAT_STRICT_MODE: bool
@@ -388,7 +400,7 @@ class _ExDllCharacteristics:
     IMAGE_DLLCHARACTERISTICS_EX_CET_RESERVED_2: bool
 
 @final
-class _ImageDebugMisc:
+class _ImageDebugMisc(_Structure):
     DataType: int
     Length: int
     Unicode: int
@@ -410,7 +422,7 @@ class _RichHeader:
     clear_data: bytes
 
 @final
-class _TlsDirectory:
+class _TlsDirectory(_Structure):
     StartAddressOfRawData: int
     EndAddressOfRawData: int
     AddressOfIndex: int
@@ -423,22 +435,22 @@ class _TlsData:
     struct: _TlsDirectory
 
 @final
-class _BaseRelocation:
+class _BaseRelocation(_Structure):
     VirtualAddress: int
     SizeOfBlock: int
 
 @final
-class _BaseRelocationEntry:
+class _BaseRelocationEntry(_Structure):
     Data: int
 
 @final
-class _ImportControlTransferDynamicRelocation:
+class _ImportControlTransferDynamicRelocation(_Structure):
     PageRelativeOffset: int
     IndirectCall: int
     IATIndex: int
 
 @final
-class _IndirControlTransferDynamicRelocation:
+class _IndirControlTransferDynamicRelocation(_Structure):
     PageRelativeOffset: int
     IndirectCall: int
     RexWPrefix: int
@@ -446,7 +458,7 @@ class _IndirControlTransferDynamicRelocation:
     Reserved: int
 
 @final
-class _SwitchtableBranchDynamicRelocation:
+class _SwitchtableBranchDynamicRelocation(_Structure):
     PageRelativeOffset: int
     RegisterNumber: int
 
@@ -474,73 +486,73 @@ class _BaseRelocationData:
     entries: list[_RelocationData]
 
 @final
-class _RuntimeFunction:
+class _RuntimeFunction(_Structure):
     BeginAddress: int
     EndAddress: int
     UnwindData: int
 
 @final
-class _UnwindCodeStruct:
+class _UnwindCodeStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     OpInfo: int
 
 @final
-class _UnwindCodeRegStruct:
+class _UnwindCodeRegStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     Reg: int
 
 @final
-class _AllocLargeQwordsStruct:
+class _AllocLargeQwordsStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     OpInfo: int
     AllocSizeInQwords: int
 
 @final
-class _AllocLargeStruct:
+class _AllocLargeStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     OpInfo: int
     AllocSize: int
 
 @final
-class _AllocSmallStruct:
+class _AllocSmallStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     AllocSizeInQwordsMinus8: int
 
 @final
-class _SaveNonvolStruct:
+class _SaveNonvolStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     Reg: int
     OffsetInQwords: int
 
 @final
-class _SaveXmm128Struct:
+class _SaveXmm128Struct(_Structure):
     CodeOffset: int
     UnwindOp: int
     Reg: int
     OffsetIn2Qwords: int
 
 @final
-class _SaveFarStruct:
+class _SaveFarStruct(_Structure):
     CodeOffset: int
     UnwindOp: int
     Reg: int
     Offset: int
 
 @final
-class _EpilogFirstStruct:
+class _EpilogFirstStruct(_Structure):
     OffsetLow: int
     Size: int
     UnwindOp: int
     Flags: int
 
 @final
-class _EpilogFirstLongStruct:
+class _EpilogFirstLongStruct(_Structure):
     Size: int
     UnwindOp: int
     Flags: int
@@ -549,7 +561,7 @@ class _EpilogFirstLongStruct:
     OffsetHigh: int
 
 @final
-class _EpilogStruct:
+class _EpilogStruct(_Structure):
     OffsetLow: int
     UnwindOp: int
     OffsetHigh: int
@@ -625,7 +637,7 @@ _UnwindCode = (
 )
 
 @final
-class _UnwindInfo:
+class _UnwindInfo(_Structure):
     Version: int
     Flags: int
     SizeOfProlog: int
@@ -651,7 +663,7 @@ class _ExceptionsDirEntryData:
     unwindinfo: _UnwindInfo | None
 
 @final
-class _LoadConfigDirectory:
+class _LoadConfigDirectory(_Structure):
     # A structure whose Size stops early lacks the later fields, which raise AttributeError.
     Size: int
     TimeDateStamp: int
@@ -707,7 +719,7 @@ class _LoadConfigDirectory:
     GuardMemcpyFunctionPointer: int
 
 @final
-class _DynamicRelocation:
+class _DynamicRelocation(_Structure):
     Symbol: int
     BaseRelocSize: int
 
@@ -718,7 +730,7 @@ class _DynamicRelocationData:
     relocations: list[_BaseRelocationData]
 
 @final
-class _FunctionOverrideDynamicRelocation:
+class _FunctionOverrideDynamicRelocation(_Structure):
     OriginalRva: int
     BDDOffset: int
     RvaSize: int
@@ -732,7 +744,7 @@ class _FunctionOverrideDynamicRelocationData:
     relocations: list[_BaseRelocationData]
 
 @final
-class _BddDynamicRelocation:
+class _BddDynamicRelocation(_Structure):
     Left: int
     Right: int
     Value: int
@@ -755,13 +767,13 @@ class _LoadConfigData:
     def dynamic_relocations(self) -> list[_DynamicRelocationData | _FunctionOverrideData] | None: ...
 
 @final
-class _BoundImportDescriptor:
+class _BoundImportDescriptor(_Structure):
     TimeDateStamp: int
     OffsetModuleName: int
     NumberOfModuleForwarderRefs: int
 
 @final
-class _BoundForwarderRef:
+class _BoundForwarderRef(_Structure):
     TimeDateStamp: int
     OffsetModuleName: int
     Reserved: int
@@ -778,7 +790,7 @@ class _BoundImportDescData:
     entries: list[_BoundImportRefData]
 
 @final
-class _ResourceDirectoryStruct:
+class _ResourceDirectoryStruct(_Structure):
     Characteristics: int
     TimeDateStamp: int
     MajorVersion: int
@@ -787,7 +799,7 @@ class _ResourceDirectoryStruct:
     NumberOfIdEntries: int
 
 @final
-class _ResourceEntryStruct:
+class _ResourceEntryStruct(_Structure):
     Name: int
     OffsetToData: int
     NameOffset: int
@@ -796,7 +808,7 @@ class _ResourceEntryStruct:
     OffsetToDirectory: int
 
 @final
-class _ResourceDataStruct:
+class _ResourceDataStruct(_Structure):
     OffsetToData: int
     Size: int
     CodePage: int
@@ -830,14 +842,14 @@ class _ResourceDirData:
     strings: dict[int, str]
 
 @final
-class _VersionInfoStruct:
+class _VersionInfoStruct(_Structure):
     Length: int
     ValueLength: int
     Type: int
     Key: bytes
 
 @final
-class _FixedFileInfoStruct:
+class _FixedFileInfoStruct(_Structure):
     Signature: int
     StrucVersion: int
     FileVersionMS: int
@@ -853,7 +865,7 @@ class _FixedFileInfoStruct:
     FileDateLS: int
 
 @final
-class _StringTableStruct:
+class _StringTableStruct(_Structure):
     Length: int
     ValueLength: int
     Type: int
@@ -861,14 +873,14 @@ class _StringTableStruct:
     entries: dict[bytes, bytes]
 
 @final
-class _VarStruct:
+class _VarStruct(_Structure):
     Length: int
     ValueLength: int
     Type: int
     entry: dict[bytes, str]
 
 @final
-class _FileInfoStruct:
+class _FileInfoStruct(_Structure):
     Length: int
     ValueLength: int
     Type: int

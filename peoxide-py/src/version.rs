@@ -1,17 +1,23 @@
+use peoxide_core::layout;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use crate::structure::Structure;
 use crate::{bytes, list, missing};
 
-py_class!(VersionInfoStruct from peoxide_core::VersionInfo as (py, c) {
+py_class!(
+    VersionInfoStruct from peoxide_core::VersionInfo as (py, c),
+    Structure::new(&layout::VERSION_INFO, c.header.file_offset) => {
     Length: u16 = c.header.length,
     ValueLength: u16 = c.header.value_length,
     Type: u16 = c.header.type_,
     Key: Py<PyBytes> = bytes(py, &c.key),
 });
 
-py_class!(FixedFileInfoStruct from peoxide_core::FixedFileInfo as (py, c) {
+py_class!(
+    FixedFileInfoStruct from peoxide_core::FixedFileInfo as (py, c),
+    Structure::new(&layout::FIXED_FILE_INFO, c.file_offset) => {
     Signature: u32 = c.signature,
     StrucVersion: u32 = c.struc_version,
     FileVersionMS: u32 = c.file_version_ms,
@@ -38,7 +44,9 @@ fn bytes_dict<'a>(
     Ok(dict.unbind())
 }
 
-py_class!(StringTableStruct from peoxide_core::StringTable as (py, c) {
+py_class!(
+    StringTableStruct from peoxide_core::StringTable as (py, c),
+    Structure::new(&layout::STRING_TABLE, c.header.file_offset) => {
     Length: u16 = c.header.length,
     ValueLength: u16 = c.header.value_length,
     Type: u16 = c.header.type_,
@@ -47,7 +55,7 @@ py_class!(StringTableStruct from peoxide_core::StringTable as (py, c) {
 });
 
 /// `entry` is missing, as in pefile, when the Var holds no complete word pair.
-#[pyclass(frozen, module = "peoxide")]
+#[pyclass(frozen, extends = Structure, module = "peoxide")]
 struct VarStruct {
     #[pyo3(get)]
     Length: u16,
@@ -59,7 +67,7 @@ struct VarStruct {
 }
 
 impl VarStruct {
-    fn new(py: Python<'_>, v: &peoxide_core::Var) -> PyResult<Self> {
+    fn new(py: Python<'_>, v: &peoxide_core::Var) -> PyResult<Py<Self>> {
         let entry = v
             .entry
             .as_ref()
@@ -69,12 +77,19 @@ impl VarStruct {
                 Ok(dict.unbind())
             })
             .transpose()?;
-        Ok(VarStruct {
-            Length: v.header.length,
-            ValueLength: v.header.value_length,
-            Type: v.header.type_,
-            entry,
-        })
+        let base = Structure::new(&layout::VAR, v.header.file_offset);
+        Py::new(
+            py,
+            (
+                VarStruct {
+                    Length: v.header.length,
+                    ValueLength: v.header.value_length,
+                    Type: v.header.type_,
+                    entry,
+                },
+                base,
+            ),
+        )
     }
 }
 
@@ -88,7 +103,7 @@ impl VarStruct {
 
 /// A StringFileInfo or VarFileInfo block. `StringTable` and `Var` exist only where pefile
 /// sets them.
-#[pyclass(frozen, module = "peoxide")]
+#[pyclass(frozen, extends = Structure, module = "peoxide")]
 struct FileInfoStruct {
     #[pyo3(get)]
     Length: u16,
@@ -103,23 +118,36 @@ struct FileInfoStruct {
 }
 
 impl FileInfoStruct {
-    fn new(py: Python<'_>, f: &peoxide_core::FileInfo) -> PyResult<Self> {
-        Ok(FileInfoStruct {
-            Length: f.header.length,
-            ValueLength: f.header.value_length,
-            Type: f.header.type_,
-            Key: bytes(py, &f.key),
-            string_table: f
-                .string_table
-                .as_ref()
-                .map(|t| list(py, t, StringTableStruct::new))
-                .transpose()?,
-            var: f
-                .var
-                .as_ref()
-                .map(|v| list(py, v, VarStruct::new))
-                .transpose()?,
-        })
+    fn new(py: Python<'_>, f: &peoxide_core::FileInfo) -> PyResult<Py<Self>> {
+        // pefile names a block StringFileInfo until it finds out that it is the other kind.
+        let layout = if f.key.starts_with(b"VarFileInfo") {
+            &layout::VAR_FILE_INFO
+        } else {
+            &layout::STRING_FILE_INFO
+        };
+        let base = Structure::new(layout, f.header.file_offset);
+        Py::new(
+            py,
+            (
+                FileInfoStruct {
+                    Length: f.header.length,
+                    ValueLength: f.header.value_length,
+                    Type: f.header.type_,
+                    Key: bytes(py, &f.key),
+                    string_table: f
+                        .string_table
+                        .as_ref()
+                        .map(|t| list(py, t, StringTableStruct::new))
+                        .transpose()?,
+                    var: f
+                        .var
+                        .as_ref()
+                        .map(|v| list(py, v, VarStruct::new))
+                        .transpose()?,
+                },
+                base,
+            ),
+        )
     }
 }
 

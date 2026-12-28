@@ -15,6 +15,7 @@ pub use exports::ExportSymbol;
 mod headers;
 mod imphash;
 mod imports;
+pub mod layout;
 mod load_config;
 pub use load_config::{
     BddRelocation, DynamicRelocation, DynamicRelocationKind, FunctionOverride, LoadConfig,
@@ -45,6 +46,8 @@ pub struct Pe {
     pub sections: Vec<Section>,
     /// One per entry of `sections`, in the same order.
     pub layouts: Vec<SectionLayout>,
+    /// Where each section's header is in the file, in the order of `sections`.
+    pub section_header_offsets: Vec<usize>,
     pub file_size: usize,
     pub header_size: i64,
     pub imports: Vec<ImportDll>,
@@ -120,21 +123,27 @@ impl Pe {
 
 pub fn parse(data: &[u8]) -> Result<Pe, Error> {
     let headers = headers::parse(data)?;
-    let mut sections = headers::sections(data, &headers)?;
-    let optional_header_offset = headers.dos_header.e_lfanew as usize + 24;
+    let table_offset = headers.section_table_offset();
+    let header_size = layout::SECTION_HEADER.fixed_size();
+    let mut sections: Vec<_> = (table_offset..)
+        .step_by(header_size)
+        .zip(headers::sections(data, &headers)?)
+        .collect();
     // pefile orders sections by VirtualAddress, not by section-table position.
-    sections.sort_by_key(|s| s.virtual_address);
+    sections.sort_by_key(|(_, s)| s.virtual_address);
+    let (section_header_offsets, sections): (Vec<_>, Vec<_>) = sections.into_iter().unzip();
     let mut pe = Pe {
         layouts: address::section_layouts(&sections, &headers, data.len()),
         header_size: address::header_size(&headers, &sections, data.len()),
         file_size: data.len(),
+        rich_header: rich::parse(data, headers.optional_header_offset()),
         headers,
         sections,
+        section_header_offsets,
         imports: Vec::new(),
         delay_imports: Vec::new(),
         exports: Vec::new(),
         debug: Vec::new(),
-        rich_header: rich::parse(data, optional_header_offset),
         resources: None,
         tls: None,
         version: Version::default(),

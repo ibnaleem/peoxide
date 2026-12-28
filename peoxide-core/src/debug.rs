@@ -16,6 +16,7 @@ const PDB20_FIXED_SIZE: usize = 16;
 const MISC_FIXED_SIZE: usize = 12;
 
 pub struct DebugDirectory {
+    pub file_offset: i64,
     pub characteristics: u32,
     pub time_date_stamp: u32,
     pub major_version: u16,
@@ -182,19 +183,29 @@ impl Pe {
                 let rva = base + (i * DIRECTORY_ENTRY_SIZE) as i64;
                 let raw = data.get(self.data_range(rva, Some(DIRECTORY_ENTRY_SIZE as i64))?)?;
                 (raw.len() == DIRECTORY_ENTRY_SIZE)
-                    .then(|| self.debug_entry(data, raw, &copy_budget))
+                    .then(|| {
+                        Some(self.debug_entry(data, raw, self.offset_from_rva(rva)?, &copy_budget))
+                    })
+                    .flatten()
             })
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default()
     }
 
-    fn debug_entry(&self, data: &[u8], raw: &[u8], copy_budget: &ByteBudget) -> DebugDirectory {
+    fn debug_entry(
+        &self,
+        data: &[u8],
+        raw: &[u8],
+        file_offset: i64,
+        copy_budget: &ByteBudget,
+    ) -> DebugDirectory {
         let debug_type = u32_at(raw, 12);
         let size_of_data = u32_at(raw, 16);
         let pointer_to_raw_data = u32_at(raw, 24);
         let start = pointer_to_raw_data as i64;
         let record = &data[crate::clamp((start, start + size_of_data as i64), data.len())];
         DebugDirectory {
+            file_offset,
             characteristics: u32_at(raw, 0),
             time_date_stamp: u32_at(raw, 4),
             major_version: u16_at(raw, 8),

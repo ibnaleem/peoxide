@@ -132,17 +132,17 @@ impl PE {
         let h = &pe.headers;
 
         Ok(PE {
-            DOS_HEADER: Py::new(py, DosHeader::new(py, &h.dos_header)?)?,
-            NT_HEADERS: Py::new(py, NtHeaders::new(py, h)?)?,
+            DOS_HEADER: DosHeader::new(py, &h.dos_header)?,
+            NT_HEADERS: NtHeaders::new(py, h)?,
             FILE_HEADER: with_flags(
                 py,
-                FileHeader::new(py, &h.file_header)?,
+                FileHeader::new(py, h)?,
                 IMAGE_FILE_FLAGS,
                 h.file_header.characteristics.into(),
             )?,
             OPTIONAL_HEADER: with_flags(
                 py,
-                OptionalHeader::new(py, &h.optional_header)?,
+                OptionalHeader::new(py, h)?,
                 DLL_CHARACTERISTICS_FLAGS,
                 h.optional_header.dll_characteristics.into(),
             )?,
@@ -151,8 +151,9 @@ impl PE {
                 pe.sections
                     .iter()
                     .zip(&pe.layouts)
-                    .map(|(table, layout)| {
-                        let section = Section::new(py, table, *layout, &data)?;
+                    .zip(&pe.section_header_offsets)
+                    .map(|((table, layout), &offset)| {
+                        let section = Section::new(py, table, *layout, offset, &data)?;
                         with_flags(py, section, SECTION_FLAGS, table.characteristics)
                     })
                     .collect::<PyResult<Vec<_>>>()?,
@@ -363,7 +364,7 @@ impl PE {
                     self.pe
                         .resources
                         .as_ref()
-                        .map(|r| Py::new(py, ResourceDirData::new(py, r)?))
+                        .map(|r| Py::new(py, ResourceDirData::root(py, &self.pe, r)?))
                         .transpose()
                 })?
             })
