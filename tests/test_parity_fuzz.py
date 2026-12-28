@@ -5,6 +5,7 @@ import sys
 import zlib
 from pathlib import Path
 
+import pefile
 import pytest
 
 import peoxide
@@ -60,6 +61,25 @@ def test_an_error_of_peoxide_is_reported_even_where_pefile_crashes(fuzz, monkeyp
     assert fuzz.check(("sample64.dll", 1), 0, set()) == ([], 0)
     monkeypatch.setattr(peoxide, "PE", raising(BaseException("panic")))
     assert fuzz.check(("sample64.dll", 1), 0, set())[0] == ["crash sample64.dll BaseException: panic"]
+
+
+def test_a_panic_is_reported_even_where_pefile_refuses_the_file(fuzz, monkeypatch):
+    binding = (ROOT / "peoxide-py" / "src" / "pe.rs").read_text(encoding="utf-8")
+    message = fuzz.parity_walk.INTERNAL_ERROR
+    assert f'"{message}' in binding
+    monkeypatch.setattr(fuzz, "SteadyPE", raising(pefile.PEFormatError("no")))
+    monkeypatch.setattr(peoxide, "PE", raising(peoxide.PEFormatError(message)))
+    assert fuzz.check(("sample64.dll", 1), 0, set())[0] == [
+        f"crash sample64.dll PEFormatError: {message}"
+    ]
+
+
+def test_a_run_without_copies_is_refused():
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--rounds", "0"], capture_output=True, text=True
+    )
+    assert result.returncode == 2
+    assert "--rounds must be at least 1" in result.stderr
 
 
 def test_a_report_names_the_command_that_replays_the_copy(fuzz):

@@ -149,10 +149,16 @@ class Walk:
                 self.compare(call(theirs, name), call(ours, name), f"{path}.{name}()")
 
 
+# peoxide raises PEFormatError for a panic of its own too. Only the message tells it from a refusal.
+INTERNAL_ERROR = "internal peoxide error"
+
+
 def parse(pe_class, data):
     try:
         return pe_class(data=data)
-    except (pefile.PEFormatError, peoxide.PEFormatError):
+    except (pefile.PEFormatError, peoxide.PEFormatError) as error:
+        if str(error).startswith(INTERNAL_ERROR):
+            raise
         return None
 
 

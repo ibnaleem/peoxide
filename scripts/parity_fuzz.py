@@ -194,6 +194,8 @@ def main():
     rounds.add_argument("--rounds", type=int, default=ROUNDS, help="copies of each fixture")
     rounds.add_argument("--round", type=int, help="check only this copy")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be at least 1")
 
     sections = parity_walk.listed_lines(parity_walk.GAP_LIST.read_text(encoding="ascii"))
     lines = sections["open"] | sections["deliberate"]
