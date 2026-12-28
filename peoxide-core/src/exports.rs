@@ -215,8 +215,12 @@ impl<'a> Walk<'a> {
         })
     }
 
+    fn is_forwarder(&self, address: u32) -> bool {
+        self.forwarders.contains(&u64::from(address))
+    }
+
     fn forwarder(&mut self, address: u32) -> Result<Option<&'a [u8]>, OutOfBudget> {
-        if !self.forwarders.contains(&u64::from(address)) {
+        if !self.is_forwarder(address) {
             return Ok(None);
         }
         let text = self.strings.forwarder(address);
@@ -257,10 +261,7 @@ impl<'a> Walk<'a> {
             let Some(address) = dword(self.functions, index).filter(|&rva| rva != 0) else {
                 continue;
             };
-            let Ok(forwarder) = self.forwarder(address) else {
-                break;
-            };
-            if forwarder.is_some() && !pe.is_mapped(address.into()) {
+            if self.is_forwarder(address) && !pe.is_mapped(address.into()) {
                 continue;
             }
             let Some(name_rva) = dword(self.names, i) else {
@@ -285,6 +286,10 @@ impl<'a> Walk<'a> {
             {
                 return None;
             }
+            // Read only now: a function whose name is refused is read again by `ordinal_only`.
+            let Ok(forwarder) = self.forwarder(address) else {
+                break;
+            };
             named[index] = true;
             self.push(Some(name), index, Some(address), forwarder);
         }
