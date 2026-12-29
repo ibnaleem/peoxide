@@ -13,7 +13,10 @@ use crate::layout::{Layout, OPTIONAL_HEADER, OPTIONAL_HEADER64};
 use crate::{Pe, headers};
 
 /// Takes one warning. A reader that passes its warnings to one of these states them where it
-/// finds them, and costs nothing when `parse` gives it one that drops them.
+/// finds them, and `parse` gives it one that drops them.
+///
+/// The import and export parsers are generic over it instead. A call through this type in their
+/// loops made `parse` 1 to 2% slower, and a closure that does nothing compiles away.
 pub(crate) type Warn<'a> = dyn FnMut(Arguments) + 'a;
 
 /// The share of the file above which pefile reports a byte.

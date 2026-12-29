@@ -3,7 +3,7 @@
 //! not cut names at 512 bytes.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::{self, Display, Formatter, Write};
+use std::fmt::{self, Arguments, Display, Formatter, Write};
 use std::ops::Range;
 
 use goblin::pe::export::ExportDirectoryTable;
@@ -359,7 +359,7 @@ impl<'a> Walk<'a> {
 
     /// Adds the exports in the name table, up to the first bad name. Returns which functions
     /// they are, or `None` where pefile drops the whole directory.
-    fn named(&mut self, warn: &mut Warn) -> Option<Vec<bool>> {
+    fn named(&mut self, warn: &mut impl FnMut(Arguments)) -> Option<Vec<bool>> {
         let pe = self.pe;
         let mut named = vec![false; self.functions.len() / 4];
         let mut unmapped_names = 0;
@@ -437,7 +437,7 @@ impl<'a> Walk<'a> {
     }
 
     /// Adds the functions `named` leaves out. `None` where pefile drops the whole directory.
-    fn ordinal_only(&mut self, named: &[bool], warn: &mut Warn) -> Option<()> {
+    fn ordinal_only(&mut self, named: &[bool], warn: &mut impl FnMut(Arguments)) -> Option<()> {
         let first = self.symbols.len();
         let mut missing_functions = 0;
         let functions_rva = self.directory.export_address_table_rva;
@@ -477,7 +477,11 @@ impl<'a> Walk<'a> {
 
 impl Pe {
     /// `None` where pefile leaves `DIRECTORY_ENTRY_EXPORT` undefined.
-    pub(crate) fn parse_exports(&self, data: &[u8], warn: &mut Warn) -> Option<ExportDirectory> {
+    pub(crate) fn parse_exports(
+        &self,
+        data: &[u8],
+        warn: &mut impl FnMut(Arguments),
+    ) -> Option<ExportDirectory> {
         // pefile looks for the import directory first, and for no other when that is missing.
         let [table, _, ..] = self.headers.optional_header.data_directory[..] else {
             return None;

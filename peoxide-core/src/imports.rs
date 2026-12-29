@@ -4,6 +4,7 @@
 //! delay imports, so peoxide does not use it.
 
 use std::collections::HashSet;
+use std::fmt::Arguments;
 
 use crate::layout::{self, Layout};
 use crate::warnings::{Warn, warn_of_short_structure};
@@ -241,7 +242,7 @@ impl Pe {
         max_length: i64,
         vas: bool,
         symbols_read: &mut u32,
-        warn: &mut Warn,
+        warn: &mut impl FnMut(Arguments),
     ) -> Vec<u64> {
         let size = self.thunk_size();
         let mut entries = Vec::new();
@@ -306,7 +307,7 @@ impl Pe {
         tables: &mut ImportTables,
         max_length: i64,
         symbols_read: &mut u32,
-        warn: &mut Warn,
+        warn: &mut impl FnMut(Arguments),
     ) -> Result<Vec<ImportSymbol>, &'static str> {
         const INVALID_ENTRIES: &str = "Invalid entries, aborting parsing.";
         let vas = tables.vas;
@@ -514,7 +515,7 @@ impl Pe {
         data: &[u8],
         kind: &DirectoryKind,
         symbols_read: &mut u32,
-        warn: &mut Warn,
+        warn: &mut impl FnMut(Arguments),
     ) -> Vec<ImportDll> {
         let Some(directory) = self.headers.optional_header.data_directory.get(kind.index) else {
             return Vec::new();
