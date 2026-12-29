@@ -8,12 +8,16 @@
 //! resource as its key: gigabytes from a small file. One budget per PE bounds the strings
 //! read here, and parsing stops where it runs out, unlike pefile.
 
+use std::fmt::{self, Arguments, Display, Formatter, Write};
 use std::sync::Arc;
 
 use crate::budget::ByteBudget;
-use crate::{Pe, ResourceChild, ResourceData};
+use crate::layout::{
+    FIXED_FILE_INFO, Layout, STRING, STRING_FILE_INFO, STRING_TABLE, VAR, VERSION_INFO,
+};
+use crate::warnings::warn_of_short_structure;
+use crate::{Pe, ResourceData};
 
-const RT_VERSION: u32 = 16;
 const HEADER_SIZE: i64 = 6;
 const FIXED_FILE_INFO_SIZE: usize = 52;
 const VS_VERSION_INFO: &[u8] = b"VS_VERSION_INFO";
@@ -22,9 +26,11 @@ const DEFAULT_MAX_UNITS: i64 = 1 << 16;
 /// Bytes of version strings one PE may read, each string charged its length plus
 /// `STRING_OVERHEAD`. The largest System32 or SysWOW64 file kept strings charging an
 /// estimated 64 KiB.
-const VERSION_BUDGET: usize = 16 << 20;
+pub(crate) const VERSION_BUDGET: usize = 16 << 20;
 /// What one more string costs beyond its bytes, so that empty keys are not free.
 const STRING_OVERHEAD: usize = 64;
+/// The most bytes of a wrong VS_VERSION_INFO key that pefile shows.
+const MAX_SHOWN_KEY: usize = 128;
 
 /// The `Length`, `ValueLength` and `Type` words that open every version block.
 #[derive(Clone, Copy)]
@@ -168,6 +174,50 @@ fn after_key(offset: i64, key: &[u8], base: i64) -> i64 {
     dword_align(offset + HEADER_SIZE + 2 * (key.len() as i64 + 1), base)
 }
 
+fn warn_of_string(what: &str, rva: i64, warn: &mut impl FnMut(Arguments)) {
+    warn(format_args!(
+        "Error parsing the version information, attempting to read {what} string. \
+         Can't read unicode string at offset {rva:#x}"
+    ));
+}
+
+/// A key that should be VS_VERSION_INFO, as pefile shows it: in ASCII with escapes, and cut off
+/// before its last backslash-u, or by one more character where it has none.
+struct WrongKey<'a>(&'a [u8]);
+
+impl Display for WrongKey<'_> {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let key = String::from_utf8_lossy(self.0);
+        let mut shown = String::new();
+        for c in key.chars() {
+            if shown.len() > MAX_SHOWN_KEY {
+                break;
+            }
+            match u32::from(c) {
+                0..0x80 => shown.push(c),
+                code @ 0x80..0x100 => write!(shown, "\\x{code:02x}")?,
+                code => write!(shown, "\\u{code:04x}")?,
+            }
+        }
+        if shown.len() <= MAX_SHOWN_KEY {
+            return f.write_str(&shown);
+        }
+        shown.truncate(MAX_SHOWN_KEY);
+        let end = shown.rfind("\\u").unwrap_or(MAX_SHOWN_KEY - 1);
+        let sizes = key.chars().map(|c| match u32::from(c) {
+            0..0x80 => 1,
+            0x80..0x100 => 4,
+            _ => 6,
+        });
+        write!(
+            f,
+            "{} ... ({} bytes, too long to display)",
+            &shown[..end],
+            sizes.sum::<usize>()
+        )
+    }
+}
+
 /// One RT_VERSION resource: the data it is read from, and pefile's `OffsetToData` base.
 struct Block<'a> {
     pe: &'a Pe,
@@ -180,25 +230,75 @@ struct Block<'a> {
 }
 
 impl Block<'_> {
-    /// `None` once the PE's budget runs out, which ends every walk that reads strings.
-    fn string(&self, offset: i64, max_units: i64) -> Option<Vec<u8>> {
-        let string = self
-            .pe
-            .utf16_string_at(self.data, self.base + offset, max_units)?;
+    /// The block at `offset`, whose kind is `layout`.
+    fn header(
+        &self,
+        layout: &Layout,
+        offset: i64,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Option<BlockHeader> {
+        let header = block_header(self.raw, self.start, offset);
+        if header.is_none() {
+            warn_of_short_structure(layout, self.start + offset, warn);
+        }
+        header
+    }
+
+    /// `None` where the string can't be read, and once the PE's budget runs out, which ends
+    /// every walk that reads strings. Only the first gives a warning. `what` names the string.
+    fn string(
+        &self,
+        what: &str,
+        offset: i64,
+        max_units: i64,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Option<Vec<u8>> {
+        if self.budget.is_spent() {
+            return None;
+        }
+        let rva = self.base + offset;
+        let Some(string) = self.pe.utf16_string_at(self.data, rva, max_units) else {
+            warn_of_string(what, rva, warn);
+            return None;
+        };
         self.budget
             .take(string.len() + STRING_OVERHEAD)
             .then_some(string)
     }
 
-    fn string_tables(&self, mut offset: i64, file_info_length: u16) -> Vec<Arc<StringTable>> {
+    /// Where the string `what` is in the file. An empty one is read without looking there, so
+    /// this can fail where `string` does not.
+    fn string_offset(
+        &self,
+        what: &str,
+        offset: i64,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Option<i64> {
+        let rva = self.base + offset;
+        let file_offset = self.pe.offset_from_rva(rva);
+        if file_offset.is_none() {
+            warn_of_string(what, rva, warn);
+        }
+        file_offset
+    }
+
+    fn string_tables(
+        &self,
+        mut offset: i64,
+        file_info_length: u16,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Vec<Arc<StringTable>> {
         let mut tables = Vec::new();
-        while let Some(header) = block_header(self.raw, self.start, offset) {
-            let Some(lang_id) = self.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
+        while let Some(header) = self.header(&STRING_TABLE, offset, warn) {
+            let key_start = offset + HEADER_SIZE;
+            let Some(lang_id) = self.string("StringTable", key_start, DEFAULT_MAX_UNITS, warn)
+            else {
                 break;
             };
             let entries = self.strings(
                 after_key(offset, &lang_id, self.base),
                 offset + header.length as i64,
+                warn,
             );
             tables.push(Arc::new(StringTable {
                 header,
@@ -218,24 +318,32 @@ impl Block<'_> {
         tables
     }
 
-    fn strings(&self, mut offset: i64, end: i64) -> Vec<StringEntry> {
+    fn strings(
+        &self,
+        mut offset: i64,
+        end: i64,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Vec<StringEntry> {
+        const KEY: &str = "StringTable Key";
+        const VALUE: &str = "StringTable Value";
         let mut entries = Vec::new();
         while offset < end {
-            let Some(header) = block_header(self.raw, self.start, offset) else {
+            let Some(header) = self.header(&STRING, offset, warn) else {
                 break;
             };
             let key_start = offset + HEADER_SIZE;
-            let Some(key) = self.string(key_start, DEFAULT_MAX_UNITS) else {
+            let Some(key) = self.string(KEY, key_start, DEFAULT_MAX_UNITS, warn) else {
                 break;
             };
-            let Some(key_offset) = self.pe.offset_from_rva(self.base + key_start) else {
+            let Some(key_offset) = self.string_offset(KEY, key_start, warn) else {
                 break;
             };
             let value_start = dword_align(2 * (key.len() as i64 + 1) + key_start, self.base);
-            let Some(value) = self.string(value_start, header.value_length as i64) else {
+            let Some(value) = self.string(VALUE, value_start, header.value_length as i64, warn)
+            else {
                 break;
             };
-            let Some(value_offset) = self.pe.offset_from_rva(self.base + value_start) else {
+            let Some(value_offset) = self.string_offset(VALUE, value_start, warn) else {
                 break;
             };
             let next = match header.length {
@@ -259,11 +367,12 @@ impl Block<'_> {
 
     /// pefile's Var loop ends after its first pass (`var_offset <= var_offset + Length`
     /// always holds), so a VarFileInfo block lists at most one Var.
-    fn vars(&self, offset: i64) -> Vec<Var> {
-        let Some(header) = block_header(self.raw, self.start, offset) else {
+    fn vars(&self, offset: i64, warn: &mut impl FnMut(Arguments)) -> Vec<Var> {
+        let Some(header) = self.header(&VAR, offset, warn) else {
             return Vec::new();
         };
-        let Some(name) = self.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
+        let name_start = offset + HEADER_SIZE;
+        let Some(name) = self.string("VarFileInfo Var", name_start, DEFAULT_MAX_UNITS, warn) else {
             return Vec::new();
         };
         let start = dword_align(
@@ -279,12 +388,18 @@ impl Block<'_> {
         vec![Var { header, entry }]
     }
 
-    fn file_info(&self, offset: i64, header: BlockHeader, key: Vec<u8>) -> FileInfo {
+    fn file_info(
+        &self,
+        offset: i64,
+        header: BlockHeader,
+        key: Vec<u8>,
+        warn: &mut impl FnMut(Arguments),
+    ) -> FileInfo {
         let listed = matches!(header.type_, 0 | 1) && header.value_length == 0;
         let children = after_key(offset, &key, self.base);
         let string_table = (listed && key.starts_with(b"StringFileInfo"))
-            .then(|| self.string_tables(children, header.length));
-        let var = (listed && key.starts_with(b"VarFileInfo")).then(|| self.vars(children));
+            .then(|| self.string_tables(children, header.length, warn));
+        let var = (listed && key.starts_with(b"VarFileInfo")).then(|| self.vars(children, warn));
         FileInfo {
             header,
             key,
@@ -295,43 +410,21 @@ impl Block<'_> {
 }
 
 impl Pe {
-    /// pefile parses version information for every top-level entry whose ID (the low 16
-    /// bits of `Name`, even for a named entry) is RT_VERSION.
-    pub(crate) fn parse_version(&self, data: &[u8]) -> Version {
-        let mut version = Version::default();
-        let Some(resources) = &self.resources else {
-            return version;
-        };
-        let budget = ByteBudget::new(VERSION_BUDGET);
-        for entry in &resources.entries {
-            if entry.name_field & 0xFFFF != RT_VERSION {
-                continue;
-            }
-            let ResourceChild::Directory(names) = &entry.child else {
-                continue;
-            };
-            let Some(ResourceChild::Directory(languages)) = names.entries.first().map(|e| &e.child)
-            else {
-                continue;
-            };
-            for language in &languages.entries {
-                if let ResourceChild::Data(leaf) = &language.child {
-                    self.version_information(data, leaf, &budget, &mut version);
-                }
-            }
-        }
-        version
-    }
-
-    fn version_information(
+    /// Reads the version information at `leaf` into `out`. `budget` is the PE's.
+    pub(crate) fn version_information(
         &self,
         data: &[u8],
         leaf: &ResourceData,
         budget: &ByteBudget,
         out: &mut Version,
+        warn: &mut impl FnMut(Arguments),
     ) {
         let base = leaf.offset_to_data as i64;
         let Some(start) = self.offset_from_rva(base) else {
+            warn(format_args!(
+                "Error parsing the version information, \
+                 attempting to read OffsetToData with RVA: {base:#x}"
+            ));
             return;
         };
         let raw = py_slice(data, start, Some(start + leaf.size as i64));
@@ -343,7 +436,7 @@ impl Pe {
             base,
             budget,
         };
-        let Some(header) = block_header(raw, start, 0) else {
+        let Some(header) = block.header(&VERSION_INFO, 0, warn) else {
             return;
         };
         let max_units = self
@@ -353,17 +446,25 @@ impl Pe {
                 let end = s.virtual_address as i64 + s.size_of_raw_data.max(s.virtual_size) as i64;
                 (end - (base + HEADER_SIZE)) >> 1
             });
-        if block.string(HEADER_SIZE, max_units).as_deref() != Some(VS_VERSION_INFO) {
+        let Some(key) = block.string("VS_VERSION_INFO", HEADER_SIZE, max_units, warn) else {
+            if !budget.is_spent() {
+                warn(format_args!("Invalid VS_VERSION_INFO block: None"));
+            }
+            return;
+        };
+        if key != VS_VERSION_INFO {
+            warn(format_args!(
+                "Invalid VS_VERSION_INFO block: {}",
+                WrongKey(&key)
+            ));
             return;
         }
         out.vs_versioninfo
             .get_or_insert_default()
-            .push(VersionInfo {
-                header,
-                key: VS_VERSION_INFO.to_vec(),
-            });
+            .push(VersionInfo { header, key });
         let fixed_offset = after_key(0, VS_VERSION_INFO, base);
         let Some(fixed) = fixed_file_info(raw, start, fixed_offset) else {
+            warn_of_short_structure(&FIXED_FILE_INFO, start + fixed_offset, warn);
             return;
         };
         out.vs_fixedfileinfo.get_or_insert_default().push(fixed);
@@ -372,13 +473,18 @@ impl Pe {
         let mut offset = dword_align(fixed_offset + FIXED_FILE_INFO_SIZE as i64, base);
         loop {
             // pefile returns here without appending this resource's list.
-            let Some(block_info) = block_header(raw, start, offset) else {
+            let Some(block_info) = block.header(&STRING_FILE_INFO, offset, warn) else {
+                warn(format_args!(
+                    "Error parsing StringFileInfo/VarFileInfo struct"
+                ));
                 return;
             };
-            let Some(key) = block.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
+            let key_start = offset + HEADER_SIZE;
+            let Some(key) = block.string("StringFileInfo", key_start, DEFAULT_MAX_UNITS, warn)
+            else {
                 break;
             };
-            blocks.push(block.file_info(offset, block_info, key));
+            blocks.push(block.file_info(offset, block_info, key, warn));
             let next = dword_align(block_info.length as i64 + offset, base);
             if block_info.length == 0 || next >= header.length as i64 || next <= offset {
                 break;

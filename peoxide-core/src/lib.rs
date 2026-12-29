@@ -159,9 +159,8 @@ pub fn parse(data: &[u8]) -> Result<Pe, Error> {
     pe.exports = pe.parse_exports(data, &mut |_| {});
     (pe.imports, pe.delay_imports) = pe.parse_import_directories(data);
     pe.debug = pe.parse_debug_directory(data);
-    pe.resources = pe.parse_resources(data);
+    (pe.resources, pe.version) = pe.parse_resources(data);
     pe.tls = pe.parse_tls(data);
-    pe.version = pe.parse_version(data);
     Ok(pe)
 }
 

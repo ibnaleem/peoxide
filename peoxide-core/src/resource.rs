@@ -1,13 +1,20 @@
 //! The resource tree, following pefile's `parse_resources_directory`, with RT_STRING tables.
-//! Version information is decoded from the finished tree in `version.rs`.
+//! Version information is decoded in `version.rs`, as soon as its entry has been read.
 
-use crate::Pe;
+use std::fmt::Arguments;
+
 use crate::budget::ByteBudget;
+use crate::layout::{
+    Layout, RESOURCE_DATA_ENTRY, RESOURCE_DIRECTORY as DIRECTORY_LAYOUT, RESOURCE_DIRECTORY_ENTRY,
+};
+use crate::version::VERSION_BUDGET;
+use crate::warnings::warn_of_short_structure;
+use crate::{Pe, Version};
 
 const RESOURCE_DIRECTORY: usize = 2;
-const DIRECTORY_HEADER_SIZE: i64 = 16;
-const ENTRY_SIZE: i64 = 8;
-const DATA_ENTRY_SIZE: i64 = 16;
+const DIRECTORY_HEADER_SIZE: usize = 16;
+const ENTRY_SIZE: usize = 8;
+const DATA_ENTRY_SIZE: usize = 16;
 const MAX_DEPTH: usize = 32;
 const MAX_ENTRIES_PER_DIRECTORY: usize = 4096;
 const MAX_ENTRIES: usize = 0x8000;
@@ -16,6 +23,7 @@ const MAX_ENTRIES: usize = 0x8000;
 const MAX_NAME_BYTES: usize = 4 << 20;
 const FIRST_STRING_READ: i64 = 256;
 const RT_STRING: u32 = 6;
+const RT_VERSION: u32 = 16;
 const STRINGS_PER_BLOCK: i64 = 16;
 const MAX_DECODE_ERRORS: usize = 3;
 
@@ -108,34 +116,83 @@ fn parse_strings(data: &[u8], mut counter: i64, table: &mut Vec<(i64, String)>) 
     }
 }
 
+/// Why a structure can't be read.
+#[derive(PartialEq, Eq)]
+enum Missing {
+    /// Its RVA is in no section and past the end of the file.
+    Unmapped,
+    /// Only a part of it is there.
+    Cut,
+}
+
 struct Walk<'a> {
     pe: &'a Pe,
     data: &'a [u8],
     base: i64,
     total_entries: usize,
-    names: ByteBudget,
+    /// What pefile adds up to find resources that overlap: the size of each leaf and the units
+    /// of each name.
+    total_bytes: u64,
+    overlap_reported: bool,
+    /// `None` leaves the names and string tables undecoded. The warnings need only whether they
+    /// can be read, and so have no limit on them.
+    names: Option<ByteBudget>,
+    version: Version,
+    version_budget: ByteBudget,
 }
 
-impl Walk<'_> {
-    fn read(&self, rva: i64, length: i64) -> Option<&[u8]> {
+impl<'a> Walk<'a> {
+    fn read(&self, rva: i64, length: i64) -> Option<&'a [u8]> {
         self.data.get(self.pe.data_range(rva, Some(length))?)
     }
 
-    fn read_exact(&self, rva: i64, length: i64) -> Option<&[u8]> {
-        self.read(rva, length)
-            .filter(|b| b.len() == length as usize)
+    fn structure<const SIZE: usize>(
+        &self,
+        layout: &Layout,
+        rva: i64,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Result<&'a [u8; SIZE], Missing> {
+        let bytes = self.read(rva, SIZE as i64).ok_or(Missing::Unmapped)?;
+        if let Some(whole) = bytes.first_chunk() {
+            return Ok(whole);
+        }
+        let offset = self.pe.offset_from_rva(rva).ok_or(Missing::Unmapped)?;
+        warn_of_short_structure(layout, offset, warn);
+        Err(Missing::Cut)
     }
 
     fn word(&self, rva: i64) -> u16 {
-        self.read_exact(rva, 2).map_or(0, |b| u16_at(b, 0))
+        self.read(rva, 2)
+            .and_then(|b| b.first_chunk().copied())
+            .map_or(0, u16::from_le_bytes)
     }
 
-    fn string_at(&self, rva: i64, max_units: u16) -> Option<Vec<u8>> {
-        self.pe.utf16_string_at(self.data, rva, max_units as i64)
+    /// `None` where pefile can't read the name. Empty when names are left undecoded.
+    fn name_at(&self, rva: i64, max_units: u16) -> Option<Vec<u8>> {
+        let units = self.pe.utf16_units(self.data, rva, max_units.into())?;
+        Some(match self.names {
+            Some(_) => encode_units(units),
+            None => Vec::new(),
+        })
+    }
+
+    fn warn_of_overlap(&mut self, warn: &mut impl FnMut(Arguments)) {
+        let file_size = self.data.len();
+        if !self.overlap_reported && self.total_bytes > file_size as u64 {
+            self.overlap_reported = true;
+            warn(format_args!(
+                "Resource size {:#x} exceeds file size {file_size:#x}, overlapping resources found.",
+                self.total_bytes
+            ));
+        }
     }
 
     /// Decodes every string block under an RT_STRING type directory.
-    fn attach_strings(&self, string_type: &mut ResourceDirectory) {
+    fn attach_strings(
+        &self,
+        string_type: &mut ResourceDirectory,
+        warn: &mut impl FnMut(Arguments),
+    ) {
         for block in &mut string_type.entries {
             let block_id = (block.name.is_none()).then_some(block.name_field);
             let ResourceChild::Directory(languages) = &mut block.child else {
@@ -146,7 +203,14 @@ impl Walk<'_> {
                 let (ResourceChild::Data(leaf), Some(id)) = (&language.child, block_id) else {
                     continue;
                 };
-                if let Some(bytes) = self.read(leaf.offset_to_data as i64, leaf.size as i64) {
+                let Some(bytes) = self.read(leaf.offset_to_data as i64, leaf.size as i64) else {
+                    warn(format_args!(
+                        "Error parsing resource of type RT_STRING at RVA {:#x} with size {}",
+                        leaf.offset_to_data, leaf.size
+                    ));
+                    continue;
+                };
+                if self.names.is_some() {
                     parse_strings(bytes, (id as i64 - 1) * STRINGS_PER_BLOCK, &mut table);
                 }
             }
@@ -154,16 +218,95 @@ impl Walk<'_> {
         }
     }
 
+    /// pefile parses version information for every top-level entry whose ID (the low 16
+    /// bits of `Name`, even for a named entry) is RT_VERSION.
+    fn read_version(&mut self, entry: &ResourceEntry, warn: &mut impl FnMut(Arguments)) {
+        if entry.name_field & 0xFFFF != RT_VERSION {
+            return;
+        }
+        let ResourceChild::Directory(names) = &entry.child else {
+            return;
+        };
+        let Some(ResourceChild::Directory(languages)) = names.entries.first().map(|e| &e.child)
+        else {
+            return;
+        };
+        for language in &languages.entries {
+            if let ResourceChild::Data(leaf) = &language.child {
+                let (budget, out) = (&self.version_budget, &mut self.version);
+                self.pe
+                    .version_information(self.data, leaf, budget, out, warn);
+            }
+        }
+    }
+
+    /// What an entry points at. `None` ends the entry's directory.
+    fn child(
+        &mut self,
+        offset_to_data: u32,
+        level: usize,
+        parents: &mut Vec<i64>,
+        warn: &mut impl FnMut(Arguments),
+    ) -> Option<ResourceChild> {
+        let target = self.base + (offset_to_data & 0x7FFF_FFFF) as i64;
+        if offset_to_data & 0x8000_0000 != 0 {
+            if parents.contains(&target) {
+                return None;
+            }
+            parents.push(target);
+            let child = self.directory(target, level + 1, parents, warn);
+            parents.pop();
+            return child.map(ResourceChild::Directory);
+        }
+        let raw = match self.structure::<DATA_ENTRY_SIZE>(&RESOURCE_DATA_ENTRY, target, warn) {
+            Ok(raw) => raw,
+            Err(missing) => {
+                if missing == Missing::Unmapped {
+                    warn(format_args!(
+                        "Error parsing a resource directory data entry, \
+                         the RVA is invalid: {target:#x}"
+                    ));
+                }
+                return None;
+            }
+        };
+        let leaf = ResourceData {
+            offset_to_data: u32_at(raw, 0),
+            size: u32_at(raw, 4),
+            code_page: u32_at(raw, 8),
+            reserved: u32_at(raw, 12),
+        };
+        self.total_bytes += u64::from(leaf.size);
+        Some(ResourceChild::Data(leaf))
+    }
+
     fn directory(
         &mut self,
         rva: i64,
         level: usize,
         parents: &mut Vec<i64>,
+        warn: &mut impl FnMut(Arguments),
     ) -> Option<ResourceDirectory> {
         if level > MAX_DEPTH {
+            warn(format_args!(
+                "Error parsing the resources directory. \
+                 Excessively nested table depth {level} (>{MAX_DEPTH})"
+            ));
             return None;
         }
-        let header = self.read_exact(rva, DIRECTORY_HEADER_SIZE)?;
+        let header = match self.structure::<DIRECTORY_HEADER_SIZE>(&DIRECTORY_LAYOUT, rva, warn) {
+            Ok(header) => header,
+            Err(missing) => {
+                let failed = match missing {
+                    Missing::Unmapped => "read",
+                    Missing::Cut => "parse",
+                };
+                warn(format_args!(
+                    "Invalid resources directory. Can't {failed} directory data at RVA: {rva:#x}"
+                ));
+                return None;
+            }
+        };
         let mut directory = ResourceDirectory {
             characteristics: u32_at(header, 0),
             time_date_stamp: u32_at(header, 4),
@@ -177,25 +320,41 @@ impl Walk<'_> {
         let count =
             directory.number_of_named_entries as usize + directory.number_of_id_entries as usize;
         if count > MAX_ENTRIES_PER_DIRECTORY {
+            warn(format_args!(
+                "Error parsing the resources directory. \
+                 The directory contains {count} entries (>{MAX_ENTRIES_PER_DIRECTORY})"
+            ));
             return None;
         }
         self.total_entries += count;
         if self.total_entries > MAX_ENTRIES {
+            warn(format_args!(
+                "Error parsing the resources directory. \
+                 The file contains at least {} entries (>{MAX_ENTRIES})",
+                self.total_entries
+            ));
             return None;
         }
         let mut last_name: Option<(i64, i64, usize)> = None;
-        for i in 0..count as i64 {
-            let Some(raw) =
-                self.read_exact(rva + DIRECTORY_HEADER_SIZE + i * ENTRY_SIZE, ENTRY_SIZE)
+        // pefile reads the names when it is through with the entries, so it warns of them last.
+        let mut unreadable_names = Vec::new();
+        for i in 0..count {
+            self.warn_of_overlap(warn);
+            let entry_rva = rva + (DIRECTORY_HEADER_SIZE + i * ENTRY_SIZE) as i64;
+            let Ok(raw) = self.structure::<ENTRY_SIZE>(&RESOURCE_DIRECTORY_ENTRY, entry_rva, warn)
             else {
+                warn(format_args!(
+                    "Error parsing the resources directory, \
+                     Entry {i} is invalid, RVA = {entry_rva:#x}. "
+                ));
                 break;
             };
             let (name_field, offset_to_data) = (u32_at(raw, 0), u32_at(raw, 4));
-            let target = self.base + (offset_to_data & 0x7FFF_FFFF) as i64;
             let mut name = None;
             if name_field & 0x8000_0000 != 0 {
                 let start = self.base + (name_field & 0x7FFF_FFFF) as i64;
                 let length = self.word(start);
+                self.total_bytes += u64::from(length);
                 if let Some((begin, end, index)) = last_name
                     && begin < start
                     && end >= start
@@ -203,47 +362,48 @@ impl Walk<'_> {
                     if let Some(previous) = directory.entries.get_mut(index) {
                         previous.name = Some(None);
                     }
+                    // pefile no longer reads the previous name, so it can't fail to.
+                    unreadable_names.pop_if(|name_rva| *name_rva == begin + 2);
+                    warn(format_args!(
+                        "Error parsing the resources directory, attempting to read entry name. \
+                         Entry names overlap {start:#x}"
+                    ));
                     break;
                 }
-                if !self.names.take(2 * length as usize) {
+                let names = self.names.as_ref();
+                if names.is_some_and(|names| !names.take(2 * length as usize)) {
                     break;
                 }
                 last_name = Some((start, start + length as i64, directory.entries.len()));
-                name = Some(self.string_at(start + 2, length));
+                let string = self.name_at(start + 2, length);
+                if string.is_none() {
+                    unreadable_names.push(start + 2);
+                }
+                name = Some(string);
             }
-            let child = if offset_to_data & 0x8000_0000 != 0 {
-                if parents.contains(&target) {
-                    break;
-                }
-                parents.push(target);
-                let child = self.directory(target, level + 1, parents);
-                parents.pop();
-                match child {
-                    Some(mut child) => {
-                        if name.is_none() && name_field == RT_STRING {
-                            self.attach_strings(&mut child);
-                        }
-                        ResourceChild::Directory(child)
-                    }
-                    None => break,
-                }
-            } else {
-                let Some(raw) = self.read_exact(target, DATA_ENTRY_SIZE) else {
-                    break;
-                };
-                ResourceChild::Data(ResourceData {
-                    offset_to_data: u32_at(raw, 0),
-                    size: u32_at(raw, 4),
-                    code_page: u32_at(raw, 8),
-                    reserved: u32_at(raw, 12),
-                })
+            let Some(mut child) = self.child(offset_to_data, level, parents, warn) else {
+                break;
             };
-            directory.entries.push(ResourceEntry {
+            if name_field == RT_STRING
+                && let ResourceChild::Directory(string_type) = &mut child
+            {
+                self.attach_strings(string_type, warn);
+            }
+            let entry = ResourceEntry {
                 name_field,
                 offset_to_data,
                 name,
                 child,
-            });
+            };
+            if level == 0 {
+                self.read_version(&entry, warn);
+            }
+            directory.entries.push(entry);
+        }
+        for name_rva in unreadable_names {
+            warn(format_args!(
+                "Failed rendering pascal string, attempting to read from RVA {name_rva:#x}"
+            ));
         }
         Some(directory)
     }
@@ -253,33 +413,41 @@ impl Pe {
     /// pefile's `get_string_u_at_rva`: up to `max_units` UTF-16 units, stopping at a NUL unit.
     /// `None` where pefile raises, and for a negative `max_units`, on which pefile never returns.
     pub fn utf16_string_at(&self, data: &[u8], rva: i64, max_units: i64) -> Option<Vec<u8>> {
-        self.utf16_units_at(data, rva, max_units)
-            .map(|units| encode_units(units.into_iter()))
+        self.utf16_units(data, rva, max_units).map(encode_units)
     }
 
     /// The UTF-16 units `utf16_string_at` encodes, for callers that pick their own encoding.
     pub fn utf16_units_at(&self, data: &[u8], rva: i64, max_units: i64) -> Option<Vec<u16>> {
-        let read = |rva: i64, length: i64| data.get(self.data_range(rva, Some(length))?);
-        if max_units == 0 {
-            return Some(Vec::new());
-        }
+        self.utf16_units(data, rva, max_units)
+            .map(Iterator::collect)
+    }
+
+    /// Finds the string without going through it, so that asking only whether it can be read
+    /// takes the same time for any length.
+    fn utf16_units<'a>(
+        &self,
+        data: &'a [u8],
+        rva: i64,
+        max_units: i64,
+    ) -> Option<impl Iterator<Item = u16> + use<'a>> {
+        let read = |rva: i64, length: i64| {
+            let bytes = data.get(self.data_range(rva, Some(length))?)?;
+            Some(bytes.as_chunks::<2>().0)
+        };
         if max_units < 0 {
             return None;
         }
-        read(rva, 2)?;
         let max = max_units.saturating_mul(2);
-        let mut bytes = read(rva, max.min(FIRST_STRING_READ))?.to_vec();
-        let has_nul = |b: &[u8]| b.as_chunks::<2>().0.contains(&[0, 0]);
-        if !has_nul(&bytes) && bytes.len() as i64 == FIRST_STRING_READ && max > FIRST_STRING_READ {
-            bytes.extend_from_slice(read(rva + FIRST_STRING_READ, max - FIRST_STRING_READ)?);
+        let (mut first, mut rest): (&[[u8; 2]], &[[u8; 2]]) = (&[], &[]);
+        if max > 0 {
+            first = read(rva, max.min(FIRST_STRING_READ))?;
         }
-        let units = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&u| u16::from_le_bytes(u))
-            .take_while(|&u| u != 0);
-        Some(units.collect())
+        let filled = 2 * first.len() as i64 == FIRST_STRING_READ && max > FIRST_STRING_READ;
+        if filled && !first.contains(&[0, 0]) {
+            rest = read(rva + FIRST_STRING_READ, max - FIRST_STRING_READ)?;
+        }
+        let units = first.iter().chain(rest).map(|&u| u16::from_le_bytes(u));
+        Some(units.take_while(|&u| u != 0))
     }
 
     /// pefile's `get_resources_strings`: every RT_STRING table's values, in tree order.
@@ -303,24 +471,40 @@ impl Pe {
             .collect()
     }
 
-    pub(crate) fn parse_resources(&self, data: &[u8]) -> Option<ResourceDirectory> {
-        let directory = self
-            .headers
-            .optional_header
-            .data_directory
-            .get(RESOURCE_DIRECTORY)?;
-        if directory.virtual_address == 0 {
-            return None;
-        }
-        let base = directory.virtual_address as i64;
+    /// The resource tree, and the version information in it.
+    pub(crate) fn parse_resources(&self, data: &[u8]) -> (Option<ResourceDirectory>, Version) {
+        let names = ByteBudget::new(MAX_NAME_BYTES);
+        self.walk_resources(data, Some(names), &mut |_| {})
+    }
+
+    pub(crate) fn warn_of_resources(&self, data: &[u8], warn: &mut impl FnMut(Arguments)) {
+        self.walk_resources(data, None, warn);
+    }
+
+    fn walk_resources(
+        &self,
+        data: &[u8],
+        names: Option<ByteBudget>,
+        warn: &mut impl FnMut(Arguments),
+    ) -> (Option<ResourceDirectory>, Version) {
+        let directories = &self.headers.optional_header.data_directory;
+        let base = match directories.get(RESOURCE_DIRECTORY) {
+            Some(directory) if directory.virtual_address != 0 => directory.virtual_address as i64,
+            _ => return (None, Version::default()),
+        };
         let mut walk = Walk {
             pe: self,
             data,
             base,
             total_entries: 0,
-            names: ByteBudget::new(MAX_NAME_BYTES),
+            total_bytes: 0,
+            overlap_reported: false,
+            names,
+            version: Version::default(),
+            version_budget: ByteBudget::new(VERSION_BUDGET),
         };
-        walk.directory(base, 0, &mut vec![base])
+        let root = walk.directory(base, 0, &mut vec![base], warn);
+        (root, walk.version)
     }
 }
 

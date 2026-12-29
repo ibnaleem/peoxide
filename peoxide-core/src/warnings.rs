@@ -15,8 +15,9 @@ use crate::{Pe, headers};
 /// Takes one warning. A reader that passes its warnings to one of these states them where it
 /// finds them, and `parse` gives it one that drops them.
 ///
-/// The import and export parsers are generic over it instead. A call through this type in their
-/// loops made `parse` 1 to 2% slower, and a closure that does nothing compiles away.
+/// The parsers of the imports, exports, resources and version information are generic over it
+/// instead. A call through this type in the import and export loops made `parse` 1 to 2% slower,
+/// and a closure that does nothing compiles away.
 pub(crate) type Warn<'a> = dyn FnMut(Arguments) + 'a;
 
 /// The share of the file above which pefile reports a byte.
@@ -24,8 +25,8 @@ const FREQUENT_ZERO: f64 = 0.5;
 const FREQUENT_BYTE: f64 = 0.15;
 
 impl Pe {
-    /// `data` must be the file `self` was parsed from. The warnings about the resources, debug
-    /// records, relocations, TLS, load config and exceptions are not here yet.
+    /// `data` must be the file `self` was parsed from. The warnings about the debug records,
+    /// relocations, TLS, load config and exceptions are not here yet.
     pub fn warnings(&self, data: &[u8]) -> Vec<String> {
         let mut warnings = Vec::new();
         let warn = &mut |warning: Arguments| warnings.push(warning.to_string());
@@ -34,13 +35,14 @@ impl Pe {
         // Cannot fail, because `parse` has read the same table.
         let _ = headers::sections(data, &self.headers, self.is_driver(), warn);
         self.warn_of_entry_point(warn);
-        // The directories, in pefile's order. The resources, debug records, relocations, TLS and
-        // the load config belong before the delay imports, and the exceptions after the bound
-        // imports. `self` has what these readers return, or builds it on access.
+        // The directories, in pefile's order. The debug records, relocations, TLS and the load
+        // config belong before the delay imports, and the exceptions after the bound imports.
+        // `self` has what these readers return, or builds it on access.
         let mut symbols_read = 0;
         self.import_directory(data, &IMPORTS, &mut symbols_read, warn);
         self.warn_of_packed_imports(warn);
         self.parse_exports(data, warn);
+        self.warn_of_resources(data, warn);
         self.import_directory(data, &DELAY_IMPORTS, &mut symbols_read, warn);
         self.bound_imports(data, warn);
         if self.rich_header.as_ref().is_some_and(|r| !r.is_microsoft()) {

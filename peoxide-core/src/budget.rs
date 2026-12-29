@@ -20,6 +20,11 @@ impl ByteBudget {
         self.0.set(left.unwrap_or(0));
         left.is_some()
     }
+
+    /// Whether nothing is left, so that a walk can skip even reading what it would charge.
+    pub(crate) fn is_spent(&self) -> bool {
+        self.0.get() == 0
+    }
 }
 
 #[cfg(test)]
@@ -30,7 +35,9 @@ mod tests {
     fn a_charge_that_does_not_fit_spends_the_rest() {
         let budget = ByteBudget::new(10);
         assert!(budget.take(6));
+        assert!(!budget.is_spent());
         assert!(!budget.take(5));
+        assert!(budget.is_spent());
         assert!(!budget.take(1));
     }
 }
