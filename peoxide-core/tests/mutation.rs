@@ -103,6 +103,7 @@ fn exercise(pe: &Pe, data: &[u8]) {
     let _ = pe.parse_load_config(data);
     let _ = pe.parse_bound_imports(data);
     let _ = pe.checksum(data);
+    let _ = pe.warnings(data);
     let rva = i64::from(pe.headers.optional_header.address_of_entry_point);
     let _ = (
         pe.uint_at_rva(data, rva, 8),

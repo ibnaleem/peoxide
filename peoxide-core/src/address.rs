@@ -86,6 +86,14 @@ pub fn clamp((start, end): (i64, i64), len: usize) -> Range<usize> {
 /// The sum is rounded as pefile's: it takes the byte values in the order they first appear, and
 /// `math.log(p, 2)` divides two natural logarithms.
 pub fn entropy(data: &[u8], length: usize) -> f64 {
+    byte_counts(data).fold(0.0, |entropy, (_, count)| {
+        let p = count as f64 / length as f64;
+        entropy - p * (p.ln() / 2f64.ln())
+    })
+}
+
+/// How often each byte value in `data` occurs, in the order they first appear.
+pub(crate) fn byte_counts(data: &[u8]) -> impl Iterator<Item = (u8, usize)> {
     // Four tables, because adding to one count twice in a row waits for the first addition.
     let mut tables = [[0usize; 256]; 4];
     let (chunks, remainder) = data.as_chunks::<4>();
@@ -101,12 +109,9 @@ pub fn entropy(data: &[u8], length: usize) -> f64 {
     let distinct = counts.iter().filter(|&&count| count > 0).count();
     let mut seen = [false; 256];
     data.iter()
-        .filter(|&&byte| !std::mem::replace(&mut seen[byte as usize], true))
+        .filter(move |&&byte| !std::mem::replace(&mut seen[byte as usize], true))
         .take(distinct)
-        .fold(0.0, |entropy, &byte| {
-            let p = counts[byte as usize] as f64 / length as f64;
-            entropy - p * (p.ln() / 2f64.ln())
-        })
+        .map(move |&byte| (byte, counts[byte as usize]))
 }
 
 fn align_down(value: u32, alignment: u32) -> u32 {

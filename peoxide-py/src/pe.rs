@@ -92,6 +92,7 @@ pub(crate) struct PE {
     load_config: PyOnceLock<Option<Py<LoadConfigData>>>,
     version: VersionLists,
     header: PyOnceLock<Py<PyBytes>>,
+    warnings: PyOnceLock<Py<PyList>>,
     /// Shared with the imports and exports, which read their details from the file when asked.
     pe: Arc<peoxide_core::Pe>,
     data: Py<PyBytes>,
@@ -198,6 +199,7 @@ impl PE {
             load_config: PyOnceLock::new(),
             version: VersionLists::new(py, &pe.version)?,
             header: PyOnceLock::new(),
+            warnings: PyOnceLock::new(),
             pe: Arc::new(pe),
             data: data.unbind(),
         })
@@ -479,6 +481,29 @@ impl PE {
     fn SectionAlignment_Warning(&self, py: Python<'_>) -> bool {
         let file = self.data.as_bytes(py);
         self.pe.headers.section_alignment_warning(file)
+    }
+
+    /// pefile's warnings about the headers and the sections, in pefile's order. Those about the
+    /// data directories, such as imports and resources, are not in the list yet, so an empty
+    /// list does not mean that pefile has none. Worked out on the first call, which reads the
+    /// whole file. Every call returns the same list.
+    fn get_warnings(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
+        self.warnings
+            .get_or_try_init(py, || {
+                let file = self.data.as_bytes(py);
+                let warnings = no_panic(|| py.detach(|| self.pe.warnings(file)))?;
+                Ok(PyList::new(py, warnings)?.unbind())
+            })
+            .map(|l| l.clone_ref(py))
+    }
+
+    /// Prints each warning of `get_warnings()`, which are not all of pefile's yet, after a `>`.
+    fn show_warnings(&self, py: Python<'_>) -> PyResult<()> {
+        let print = py.import("builtins")?.getattr("print")?;
+        for warning in self.get_warnings(py)?.bind(py) {
+            print.call1((">", warning))?;
+        }
+        Ok(())
     }
 
     /// The little-endian 16-bit value at an RVA, or `None` when it can't be read

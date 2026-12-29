@@ -137,6 +137,8 @@ the signatures and magic numbers (`peoxide.IMAGE_NT_SIGNATURE`), the `UWOP_*` un
 | `has_relocs()` | `True` when `DIRECTORY_ENTRY_BASERELOC` is not empty. |
 | `has_dynamic_relocs()` | `True` when the load config's `dynamic_relocations` is a list with at least one item. |
 | `get_resources_strings()` | A list of every string in the RT_STRING tables. |
+| `get_warnings()` | pefile's warnings about the headers and the sections, as a list of strings with pefile's text and order. **The list is incomplete**: pefile's warnings about the data directories (imports, exports, resources and the rest) are not in it yet, so an empty list does not mean that pefile has nothing to say about the file. The first call reads the whole file, to count how often each byte occurs. Every call returns the same list. |
+| `show_warnings()` | Prints the same warnings, each after `> `. |
 | `generate_checksum()`, `verify_checksum()` | The checksum the file should have, and whether `OPTIONAL_HEADER.CheckSum` holds it. |
 | `normalize_import_va(va)` | The RVA of a virtual address inside the image. Any other value comes back unchanged. |
 | `dword_align(offset, base)` | `offset + base` rounded up to a multiple of 4, minus `base` rounded down to one. As in pefile, both terms are cut to 32 bits. |
@@ -201,6 +203,8 @@ the two disagree in these cases:
 - **Version blocks whose offsets wrap past 4 GiB.** pefile aligns version offsets with a 32-bit mask, and on a crafted resource that wraps it can loop forever. peoxide stops reading that block instead.
 - **Offsets of an unwind record's last field.** pefile keeps one table of offsets for all unwind records, so `get_field_relative_offset("ExceptionHandler")` can fail, or return another record's offset, until that record is dumped. The same goes for `FunctionEntry` and `get_field_absolute_offset`. peoxide always returns the record's own offset, and raises `KeyError` when the record has no such field.
 - **Assigning to a module constant.** pefile reads settings such as `pefile.fast_load` and `pefile.MAX_IMPORT_SYMBOLS` each time it parses a file. peoxide has the same names with the same values, but never reads them, so `peoxide.fast_load = True` or a higher `peoxide.MAX_IMPORT_SYMBOLS` does not change parsing. `MAX_SYMBOL_EXPORT_COUNT` and `MAX_SYMBOL_NAME_LENGTH` are pefile's limits only. peoxide does not stop at them.
+- **Warnings.** `get_warnings()` and `show_warnings()` leave out pefile's warnings about the data directories for now. They have the same warnings with `fast_load=True` as without it, where pefile then leaves out the byte frequencies and the Rich header. pefile also adds to its list when you parse a directory again, and peoxide does not.
+- **A writable and executable section named `PAGE`.** While it reads the section table, pefile checks whether such a file is a driver, which may have one. If the file has an import directory, that check fails with `AttributeError`, so pefile cannot load the file. peoxide loads it, and `get_warnings()` reports the section unless `is_driver()` is `True`.
 - **Scope.** peoxide cannot modify or write PE files.
 
 ## Correctness
