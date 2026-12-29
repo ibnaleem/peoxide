@@ -22,13 +22,6 @@ missing * pe.get_warnings()
 missing * pe.header
 missing * pe.max_repeated_symbol
 missing * pe.max_symbol_exports
-missing * pe.sections[].Misc
-missing * pe.sections[].Misc_PhysicalAddress
-missing * pe.sections[].PointerToRawData_adj
-missing * pe.sections[].VirtualAddress_adj
-missing * pe.sections[].next_section_virtual_address
-missing * pe.sections[].section_max_addr
-missing * pe.sections[].section_min_addr
 
 # Differences peoxide keeps on purpose, each with its reason.
 [deliberate]

@@ -173,6 +173,10 @@ def walk_parsed(theirs, ours, pefile_class, data):
         if theirs is not ours:
             walk.gap("refused", "pe", theirs, ours)
         return walk
+    for section in theirs.sections:
+        # pefile leaves a section's adjusted addresses None until a lookup needs them. README:
+        # peoxide always has them, so compare them as pefile works them out.
+        section.contains_rva(0)
     walk.compare_object(theirs, ours, "pe")
     for name in DIRECTORIES:
         if read(theirs, name) is MISSING:

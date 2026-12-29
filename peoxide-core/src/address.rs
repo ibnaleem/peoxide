@@ -27,6 +27,8 @@ pub struct SectionLayout {
     /// RVAs in `rva_start..rva_end` belong to this section.
     pub rva_start: i64,
     pub rva_end: i64,
+    /// `VirtualAddress` of the section after this one, `None` for the last.
+    pub next_virtual_address: Option<u32>,
 }
 
 impl SectionLayout {
@@ -77,24 +79,34 @@ pub fn clamp((start, end): (i64, i64), len: usize) -> Range<usize> {
     start as usize..end.clamp(start, len) as usize
 }
 
-/// Shannon entropy in bits per byte, 0.0 for empty data (pefile's `entropy_H`).
-pub fn entropy(data: &[u8]) -> f64 {
-    if data.is_empty() {
-        return 0.0;
+/// Shannon entropy in bits per byte, 0.0 for empty data (pefile's `entropy_H`). `length` is
+/// Python's `len()` of the data, which counts items and so differs from the number of bytes in an
+/// array of wider ones.
+///
+/// The sum is rounded as pefile's: it takes the byte values in the order they first appear, and
+/// `math.log(p, 2)` divides two natural logarithms.
+pub fn entropy(data: &[u8], length: usize) -> f64 {
+    // Four tables, because adding to one count twice in a row waits for the first addition.
+    let mut tables = [[0usize; 256]; 4];
+    let (chunks, remainder) = data.as_chunks::<4>();
+    for &byte in remainder {
+        tables[0][byte as usize] += 1;
     }
-    let mut counts = [0usize; 256];
-    for &byte in data {
-        counts[byte as usize] += 1;
+    for chunk in chunks {
+        for (table, &byte) in tables.iter_mut().zip(chunk) {
+            table[byte as usize] += 1;
+        }
     }
-    let len = data.len() as f64;
-    counts
-        .iter()
-        .filter(|&&count| count > 0)
-        .map(|&count| {
-            let p = count as f64 / len;
-            -p * p.log2()
+    let counts: [usize; 256] = std::array::from_fn(|i| tables.iter().map(|table| table[i]).sum());
+    let distinct = counts.iter().filter(|&&count| count > 0).count();
+    let mut seen = [false; 256];
+    data.iter()
+        .filter(|&&byte| !std::mem::replace(&mut seen[byte as usize], true))
+        .take(distinct)
+        .fold(0.0, |entropy, &byte| {
+            let p = counts[byte as usize] as f64 / length as f64;
+            entropy - p * (p.ln() / 2f64.ln())
         })
-        .sum()
 }
 
 fn align_down(value: u32, alignment: u32) -> u32 {
@@ -141,8 +153,8 @@ pub(crate) fn section_layouts(
             } else {
                 raw_size.max(virtual_size)
             };
-            let next = sections.get(i + 1).map(|n| n.virtual_address as i64);
-            let size = match next {
+            let next_virtual_address = sections.get(i + 1).map(|n| n.virtual_address);
+            let size = match next_virtual_address.map(i64::from) {
                 Some(next) if next > s.virtual_address as i64 && virtual_address + size > next => {
                     next - virtual_address
                 }
@@ -153,6 +165,7 @@ pub(crate) fn section_layouts(
                 virtual_address,
                 rva_start: virtual_address,
                 rva_end: virtual_address + size,
+                next_virtual_address,
             }
         })
         .collect()

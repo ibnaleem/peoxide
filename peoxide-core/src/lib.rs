@@ -249,9 +249,9 @@ mod tests {
         let offset = pe.overlay_offset().expect("appended bytes are an overlay");
         assert!(with_overlay[offset..].ends_with(b"appended"));
 
-        assert_eq!(entropy(b""), 0.0);
-        assert_eq!(entropy(b"aaaa"), 0.0);
-        assert_eq!(entropy(&[0, 1, 2, 3]), 2.0);
+        assert_eq!(entropy(b"", 0), 0.0);
+        assert_eq!(entropy(b"aaaa", 4), 0.0);
+        assert_eq!(entropy(&[0, 1, 2, 3], 4), 2.0);
     }
 
     #[test]
