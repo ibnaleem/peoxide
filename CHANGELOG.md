@@ -12,6 +12,7 @@ peoxide has not been released yet. Everything below is on `main`.
 
 - Headers: every DOS, FILE and OPTIONAL header field, `DATA_DIRECTORY`, flag booleans, and `is_exe()`, `is_dll()` and `is_driver()`.
 - Sections: section parsing with `get_data`, `get_entropy`, hashes and `contains_*` helpers. The list ends where pefile's does: before a section header that is all zeros or has three faults, and after 2,048 sections.
+- Section details: `Misc`, `Misc_PhysicalAddress`, `PointerToRawData_adj`, `VirtualAddress_adj`, `section_min_addr`, `section_max_addr`, `next_section_virtual_address`, `get_PointerToRawData_adj()`, `get_VirtualAddress_adj()` and `entropy_H()`. `get_entropy()` equals pefile's to the last bit.
 - Structures: `name`, `sizeof()`, `get_file_offset()`, `get_field_absolute_offset()`, `get_field_relative_offset()`, `all_zeroes()`, `dump()`, `dump_dict()` and `str()` on every structure and section.
 - Address helpers: `get_data`, RVA and file offset conversion, section lookup and overlay detection.
 - Imports: `DIRECTORY_ENTRY_IMPORT`. Damaged tables, delay imports included, are read as far as pefile reads them: a name cut off by the end of the file is kept as far as it goes, an import with nothing left of its name is skipped, and the rest of its table is kept.

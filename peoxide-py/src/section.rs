@@ -1,7 +1,8 @@
 use peoxide_core::layout::SECTION_HEADER;
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::PyZeroDivisionError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyByteArray, PyBytes};
 
 use crate::structure::Structure;
 use crate::{SaturatingI64, bytes, hexdigest, no_panic};
@@ -86,6 +87,51 @@ impl Section {
 
 #[pymethods]
 impl Section {
+    #[getter]
+    fn Misc(&self) -> u32 {
+        self.table.virtual_size
+    }
+
+    #[getter]
+    fn Misc_PhysicalAddress(&self) -> u32 {
+        self.table.virtual_size
+    }
+
+    #[getter(PointerToRawData_adj)]
+    fn pointer_to_raw_data_adj(&self) -> i64 {
+        self.layout.pointer_to_raw_data
+    }
+
+    #[getter(VirtualAddress_adj)]
+    fn virtual_address_adj(&self) -> i64 {
+        self.layout.virtual_address
+    }
+
+    #[getter]
+    fn section_min_addr(&self) -> i64 {
+        self.layout.rva_start
+    }
+
+    #[getter]
+    fn section_max_addr(&self) -> i64 {
+        self.layout.rva_end
+    }
+
+    #[getter]
+    fn next_section_virtual_address(&self) -> Option<u32> {
+        self.layout.next_virtual_address
+    }
+
+    /// `PointerToRawData` as the loader rounds it.
+    fn get_PointerToRawData_adj(&self) -> i64 {
+        self.layout.pointer_to_raw_data
+    }
+
+    /// `VirtualAddress` rounded down to the section alignment.
+    fn get_VirtualAddress_adj(&self) -> i64 {
+        self.layout.virtual_address
+    }
+
     /// The section's bytes, or a slice of them starting at RVA `start`.
     #[pyo3(signature = (start=None, length=None, ignore_padding=false))]
     fn get_data<'py>(
@@ -105,7 +151,26 @@ impl Section {
     /// Shannon entropy of `get_data()`, in bits per byte.
     fn get_entropy(&self, py: Python<'_>) -> PyResult<f64> {
         let data = self.data(py, None, None, false)?;
-        no_panic(|| peoxide_core::entropy(data))
+        no_panic(|| peoxide_core::entropy(data, data.len()))
+    }
+
+    /// Shannon entropy of any data, in bits per byte.
+    fn entropy_H(&self, data: &Bound<'_, PyAny>) -> PyResult<f64> {
+        // A subclass can have its own length and truth value, which pefile follows.
+        if let Ok(bytes) = data.cast_exact::<PyBytes>() {
+            let bytes = bytes.as_bytes();
+            return no_panic(|| peoxide_core::entropy(bytes, bytes.len()));
+        }
+        if !data.is_truthy()? {
+            return Ok(0.0);
+        }
+        // Before the copy, because `bytearray(n)` would allocate n bytes for an integer.
+        let length = data.len()?;
+        let bytes = PyByteArray::from(data)?.to_vec();
+        if length == 0 && !bytes.is_empty() {
+            return Err(PyZeroDivisionError::new_err("float division by zero"));
+        }
+        no_panic(|| peoxide_core::entropy(&bytes, length))
     }
 
     fn get_hash_md5(&self, py: Python<'_>) -> PyResult<String> {

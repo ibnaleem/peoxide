@@ -140,7 +140,8 @@ fn exercise(pe: &Pe, data: &[u8]) {
             layout.rva_end.saturating_sub(1),
             layout.pointer_to_raw_data,
         ]);
-        let _ = entropy(&data[clamp(layout.data_range(section, None, None, false), data.len())]);
+        let bytes = &data[clamp(layout.data_range(section, None, None, false), data.len())];
+        let _ = entropy(bytes, bytes.len());
     }
 
     let lengths = [None, Some(0), Some(1), Some(-1), Some(i64::MAX)];

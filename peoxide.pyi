@@ -2,7 +2,7 @@
 peoxide; they name the types of PE's attributes."""
 
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from types import TracebackType
 from typing import Any, Final, final
 
@@ -271,6 +271,8 @@ class _OptionalHeader(_Structure):
 @final
 class _Section(_Structure):
     Name: bytes
+    Misc: int
+    Misc_PhysicalAddress: int
     Misc_VirtualSize: int
     VirtualAddress: int
     SizeOfRawData: int
@@ -329,7 +331,15 @@ class _Section(_Structure):
     def get_data(
         self, start: int | None = None, length: int | None = None, ignore_padding: bool = False
     ) -> bytes: ...
+    PointerToRawData_adj: int
+    VirtualAddress_adj: int
+    section_min_addr: int
+    section_max_addr: int
+    next_section_virtual_address: int | None
+    def get_PointerToRawData_adj(self) -> int: ...
+    def get_VirtualAddress_adj(self) -> int: ...
     def get_entropy(self) -> float: ...
+    def entropy_H(self, data: bytes | bytearray | memoryview | Sequence[int] | None) -> float: ...
     def get_hash_md5(self) -> str: ...
     def get_hash_sha1(self) -> str: ...
     def get_hash_sha256(self) -> str: ...
