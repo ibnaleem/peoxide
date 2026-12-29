@@ -11,7 +11,9 @@ person to fix it or list it.
 """
 
 import argparse
+import ast
 import inspect
+import re
 import sys
 import zlib
 from collections import Counter
@@ -167,18 +169,57 @@ def walk_bytes(data):
     return walk_parsed(parse(pefile.PE, data), parse(peoxide.PE, data), pefile.PE, data)
 
 
-def header_warnings(theirs, pefile_class, data):
-    """Those of `theirs.get_warnings()` that are about the headers and sections, in pefile's order.
-    pefile starts with how often each byte occurs, and reads the Rich header after everything."""
+# The directories whose warnings peoxide has.
+WARNED_DIRECTORIES = [
+    pefile.DIRECTORY_ENTRY[f"IMAGE_DIRECTORY_ENTRY_{name}"]
+    for name in ("IMPORT", "EXPORT", "DELAY_IMPORT", "BOUND_IMPORT")
+]
+# README: peoxide reads on past pefile's limits on exports, so it has no warnings about them.
+EXPORT_LIMIT = re.compile(
+    r"Export directory contains more than "
+    r"(8192 symbol entries|8192 ordinal entries|120 repeated ordinal entries \(0x[0-9a-f]+\))"
+    r"\. Assuming corrupt\."
+)
+REPEATED_NAME = re.compile(
+    r"Export directory contains more than 10 repeated entries \((b.+), 0x[0-9a-f]+\)\. Assuming corrupt\."
+)
+
+
+def is_deliberate(warning, ours):
+    """Whether peoxide leaves out this warning of pefile's on purpose."""
+    if EXPORT_LIMIT.fullmatch(warning):
+        return True
+    # pefile also cuts names, and then takes different ones for repeats. peoxide keeps them whole.
+    found = REPEATED_NAME.fullmatch(warning)
+    cut = found and ast.literal_eval(found[1])
+    if not cut or len(cut) < pefile.MAX_SYMBOL_NAME_LENGTH:
+        return False
+    names = {s.name for s in ours.DIRECTORY_ENTRY_EXPORT.symbols if s.name and s.name.startswith(cut)}
+    return len(names) > 1 and warning not in ours.get_warnings()
+
+
+def covered_warnings(theirs, ours, pefile_class, data):
+    """Those of `theirs.get_warnings()` that peoxide should have too, and all that pefile has about
+    the same parts of the file, both in pefile's order. pefile starts with how often each byte
+    occurs, and reads the Rich header after the directories."""
     quick = pefile_class(data=data, fast_load=True)
+    quick.parse_data_directories(directories=WARNED_DIRECTORIES)
     quick.parse_rich_header()
-    return [w for w in theirs.get_warnings() if w.startswith("Byte 0x")] + quick.get_warnings()
+    known = [w for w in theirs.get_warnings() if w.startswith("Byte 0x")] + quick.get_warnings()
+    return [w for w in known if not is_deliberate(w, ours)], known
+
+
+def is_subsequence(items, whole):
+    rest = iter(whole)
+    return all(item in rest for item in items)
 
 
 def compare_warnings(walk, theirs, ours, pefile_class, data):
-    """peoxide has no warnings about the directories yet. All of those make one gap."""
-    known = header_warnings(theirs, pefile_class, data)
-    walk.compare(known, call(ours, "get_warnings"), "pe.get_warnings()")
+    """Those about the other directories, which peoxide does not have yet, make one gap."""
+    expected, known = covered_warnings(theirs, ours, pefile_class, data)
+    walk.compare(expected, call(ours, "get_warnings"), "pe.get_warnings()")
+    if not is_subsequence(known, theirs.get_warnings()):
+        walk.gap("value", "pe.get_warnings()[order]", theirs.get_warnings(), known)
     others = list((Counter(theirs.get_warnings()) - Counter(known)).elements())
     if others:
         walk.gap("missing", "pe.get_warnings()[directories]", others, MISSING)

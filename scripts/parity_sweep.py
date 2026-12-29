@@ -16,7 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pefile
-from parity_walk import header_warnings
+from parity_walk import covered_warnings
 
 import peoxide
 
@@ -319,6 +319,10 @@ def rich_header(pe):
     return pe.RICH_HEADER and [getattr(pe.RICH_HEADER, f) for f in RICH_FIELDS]
 
 
+def without_byte_counts(warnings):
+    return [w for w in warnings if not w.startswith("Byte 0x")]
+
+
 def differences(ours, reference):
     """Names of the summary parts where a peoxide.PE and a pefile.PE disagree."""
     rvas, offsets = probes(reference)
@@ -327,8 +331,9 @@ def differences(ours, reference):
     ours_summary = summarize(ours, len(theirs_summary["exports"]) if capped else None)
     ours_summary |= details(ours, rvas, offsets, reference)
     # Without the byte frequencies, which pefile counts in a full parse only.
-    theirs_summary["warnings"] = header_warnings(reference, pefile.PE, reference.__data__)
-    ours_summary["warnings"] = [w for w in ours.get_warnings() if not w.startswith("Byte 0x")]
+    expected, _ = covered_warnings(reference, ours, pefile.PE, reference.__data__)
+    theirs_summary["warnings"] = without_byte_counts(expected)
+    ours_summary["warnings"] = without_byte_counts(ours.get_warnings())
     theirs_summary["imphash"], ours_summary["imphash"] = reference.get_imphash(), ours.get_imphash()
     export_dir = getattr(reference, "DIRECTORY_ENTRY_EXPORT", None)
     names = [s.name for s in export_dir.symbols] if export_dir else []

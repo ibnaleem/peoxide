@@ -3,6 +3,10 @@
 //! pefile reads this directory's address as a file offset, not as an RVA. Linkers put it in
 //! the headers, where the two are equal, so that is also where it is usually found.
 
+use crate::layout::{BOUND_FORWARDER_REF, BOUND_IMPORT_DESCRIPTOR};
+use crate::warnings::{
+    Warn, warn_of_failed_directory, warn_of_short_structure, warn_of_unmapped_rva,
+};
 use crate::{Pe, clamp};
 
 const BOUND_IMPORT_DIRECTORY: usize = 11;
@@ -31,6 +35,9 @@ pub struct BoundForwarderRef {
     pub reserved: u16,
     pub name: Vec<u8>,
 }
+
+/// The names read add up to more bytes than the file has, so the walk stops.
+struct OutOfBudget;
 
 /// The 8-byte entry at file offset `at`, as its three fields, or `None` past the file end.
 fn entry(data: &[u8], at: usize) -> Option<(u32, u16, u16)> {
@@ -61,10 +68,14 @@ impl Pe {
     /// Every descriptor and forwarder ref read moves 8 bytes further through the file, and a
     /// read past its end ends the walk, so neither loop runs more than `data.len() / 8` times.
     pub fn parse_bound_imports(&self, data: &[u8]) -> Vec<BoundImportDescriptor> {
-        self.bound_imports(data).unwrap_or_default()
+        self.bound_imports(data, &mut |_| {}).unwrap_or_default()
     }
 
-    fn bound_imports(&self, data: &[u8]) -> Option<Vec<BoundImportDescriptor>> {
+    pub(crate) fn bound_imports(
+        &self,
+        data: &[u8],
+        warn: &mut Warn,
+    ) -> Option<Vec<BoundImportDescriptor>> {
         let directories = &self.headers.optional_header.data_directory;
         if directories.len() < DIRECTORIES_PEFILE_NEEDS {
             return None;
@@ -79,13 +90,22 @@ impl Pe {
         // file size; a real file's names are disjoint and stay under it. pefile has no cap.
         let mut budget = data.len();
         let mut name_at = |offset: u16| {
-            let name = module_name(data, start.saturating_add(offset as usize))?;
-            budget = budget.checked_sub(name.len())?;
-            Some(name)
+            let Some(name) = module_name(data, start.saturating_add(offset as usize)) else {
+                return Ok(None);
+            };
+            budget = budget.checked_sub(name.len()).ok_or(OutOfBudget)?;
+            Ok(Some(name))
         };
         loop {
-            let (time_date_stamp, offset_module_name, number_of_module_forwarder_refs) =
-                entry(data, at)?;
+            let Some((time_date_stamp, offset_module_name, number_of_module_forwarder_refs)) =
+                entry(data, at)
+            else {
+                warn_of_short_structure(&BOUND_IMPORT_DESCRIPTOR, at as i64, warn);
+                warn(format_args!(
+                    "The Bound Imports directory exists but can't be parsed."
+                ));
+                return None;
+            };
             if (
                 time_date_stamp,
                 offset_module_name,
@@ -96,14 +116,21 @@ impl Pe {
             }
             let file_offset = at as i64;
             at += ENTRY_SIZE;
-            let room = self.room_after(at as i64)?;
+            let room = self.room_after(at as i64, warn)?;
             let mut entries = Vec::new();
             for _ in 0..(number_of_module_forwarder_refs as i64).min(room / ENTRY_SIZE as i64) {
-                let (time_date_stamp, offset_module_name, reserved) = entry(data, at)?;
+                let Some((time_date_stamp, offset_module_name, reserved)) = entry(data, at) else {
+                    warn_of_short_structure(&BOUND_FORWARDER_REF, at as i64, warn);
+                    let reason = format_args!("'IMAGE_BOUND_FORWARDER_REF cannot be read'");
+                    warn_of_failed_directory("BOUND_IMPORT", reason, warn);
+                    return None;
+                };
                 let file_offset = at as i64;
                 at += ENTRY_SIZE;
-                let Some(name) = name_at(offset_module_name) else {
-                    break;
+                let name = match name_at(offset_module_name) {
+                    Ok(Some(name)) => name,
+                    Ok(None) => break,
+                    Err(OutOfBudget) => return Some(descriptors),
                 };
                 entries.push(BoundForwarderRef {
                     file_offset,
@@ -114,7 +141,7 @@ impl Pe {
                 });
             }
             match name_at(offset_module_name) {
-                Some(name) if !name.is_empty() => descriptors.push(BoundImportDescriptor {
+                Ok(Some(name)) if !name.is_empty() => descriptors.push(BoundImportDescriptor {
                     file_offset,
                     time_date_stamp,
                     offset_module_name,
@@ -131,8 +158,11 @@ impl Pe {
     /// pefile's `safety_boundary`: how many bytes from `at` the forwarder refs may span. `None`
     /// where pefile abandons the directory, because `at` is in no section and none starts
     /// after it, or because `at` read as an RVA can't be mapped.
-    fn room_after(&self, at: i64) -> Option<i64> {
-        let file_offset = self.offset_from_rva(at)?;
+    fn room_after(&self, at: i64, warn: &mut Warn) -> Option<i64> {
+        let Some(file_offset) = self.offset_from_rva(at) else {
+            warn_of_unmapped_rva("BOUND_IMPORT", at, warn);
+            return None;
+        };
         if let Some(i) = self.section_by_offset(at) {
             let (layout, section) = (&self.layouts[i], &self.sections[i]);
             let data = clamp(
@@ -147,8 +177,13 @@ impl Pe {
             .iter()
             .map(|s| s.pointer_to_raw_data as i64)
             .filter(|&pointer| pointer > file_offset)
-            .min()?;
-        let i = self.section_by_offset(next)?;
+            .min();
+        let Some(i) = next.and_then(|next| self.section_by_offset(next)) else {
+            warn(format_args!(
+                "RVA of IMAGE_BOUND_IMPORT_DESCRIPTOR points to an invalid address: {at:x}"
+            ));
+            return None;
+        };
         Some((self.sections[i].pointer_to_raw_data as i64).saturating_sub(file_offset))
     }
 }

@@ -1,18 +1,22 @@
 //! pefile's `get_warnings()`: its texts, in the order its parser comes across them.
 //!
 //! `parse` keeps none of this. The warnings are worked out from the parsed headers and the file
-//! when asked for, because counting how often each byte occurs reads the whole file.
+//! when asked for, by reading the directories again and counting how often each byte occurs.
 
 use std::fmt::Arguments;
 
 use goblin::pe::optional_header::{MAGIC_32, MAGIC_64};
 
 use crate::address::byte_counts;
-use crate::layout::{OPTIONAL_HEADER, OPTIONAL_HEADER64};
+use crate::imports::{DELAY_IMPORTS, IMPORTS};
+use crate::layout::{Layout, OPTIONAL_HEADER, OPTIONAL_HEADER64};
 use crate::{Pe, headers};
 
 /// Takes one warning. A reader that passes its warnings to one of these states them where it
-/// finds them, and costs nothing when `parse` gives it one that drops them.
+/// finds them, and `parse` gives it one that drops them.
+///
+/// The import and export parsers are generic over it instead. A call through this type in their
+/// loops made `parse` 1 to 2% slower, and a closure that does nothing compiles away.
 pub(crate) type Warn<'a> = dyn FnMut(Arguments) + 'a;
 
 /// The share of the file above which pefile reports a byte.
@@ -20,8 +24,8 @@ const FREQUENT_ZERO: f64 = 0.5;
 const FREQUENT_BYTE: f64 = 0.15;
 
 impl Pe {
-    /// `data` must be the file `self` was parsed from. The warnings about the data directories
-    /// are not here yet.
+    /// `data` must be the file `self` was parsed from. The warnings about the resources, debug
+    /// records, relocations, TLS, load config and exceptions are not here yet.
     pub fn warnings(&self, data: &[u8]) -> Vec<String> {
         let mut warnings = Vec::new();
         let warn = &mut |warning: Arguments| warnings.push(warning.to_string());
@@ -30,7 +34,15 @@ impl Pe {
         // Cannot fail, because `parse` has read the same table.
         let _ = headers::sections(data, &self.headers, self.is_driver(), warn);
         self.warn_of_entry_point(warn);
-        // pefile reads the data directories here, before the Rich header.
+        // The directories, in pefile's order. The resources, debug records, relocations, TLS and
+        // the load config belong before the delay imports, and the exceptions after the bound
+        // imports. `self` has what these readers return, or builds it on access.
+        let mut symbols_read = 0;
+        self.import_directory(data, &IMPORTS, &mut symbols_read, warn);
+        self.warn_of_packed_imports(warn);
+        self.parse_exports(data, warn);
+        self.import_directory(data, &DELAY_IMPORTS, &mut symbols_read, warn);
+        self.bound_imports(data, warn);
         if self.rich_header.as_ref().is_some_and(|r| !r.is_microsoft()) {
             warn(format_args!(
                 "Rich Header is not in Microsoft format, possibly malformed"
@@ -47,11 +59,7 @@ impl Pe {
         let wide = (header.magic == MAGIC_64).then_some(&OPTIONAL_HEADER64);
         for layout in std::iter::once(&OPTIONAL_HEADER).chain(wide) {
             if size < layout.fixed_size() {
-                warn(format_args!(
-                    "Corrupt header \"{}\" at file offset {offset}. \
-                     Exception: 'Data length less than expected header length.'",
-                    layout.name
-                ));
+                warn_of_short_structure(layout, offset as i64, warn);
             }
         }
         if !matches!(header.magic, MAGIC_32 | MAGIC_64) {
@@ -93,6 +101,29 @@ impl Pe {
             Some(_) => {}
         }
     }
+}
+
+/// pefile found fewer bytes at `file_offset` than the structure takes.
+pub(crate) fn warn_of_short_structure(layout: &Layout, file_offset: i64, warn: &mut Warn) {
+    warn(format_args!(
+        "Corrupt header \"{}\" at file offset {file_offset}. \
+         Exception: 'Data length less than expected header length.'",
+        layout.name
+    ));
+}
+
+/// pefile dropped the directory `IMAGE_DIRECTORY_ENTRY_{name}` because of an error. `reason` is
+/// the repr of the error's text.
+pub(crate) fn warn_of_failed_directory(name: &str, reason: Arguments, warn: &mut Warn) {
+    warn(format_args!(
+        "Failed to process directory \"IMAGE_DIRECTORY_ENTRY_{name}\": {reason}"
+    ));
+}
+
+/// pefile dropped the directory because it needed the file offset of `rva`, which has none.
+pub(crate) fn warn_of_unmapped_rva(name: &str, rva: i64, warn: &mut Warn) {
+    let reason = format_args!("\"data at RVA {rva:#x} can't be fetched\"");
+    warn_of_failed_directory(name, reason, warn);
 }
 
 fn warn_of_frequent_bytes(data: &[u8], warn: &mut Warn) {
