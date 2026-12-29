@@ -11,6 +11,7 @@ peoxide has not been released yet. Everything below is on `main`.
 ### Added
 
 - Headers: every DOS, FILE and OPTIONAL header field, `DATA_DIRECTORY`, flag booleans, and `is_exe()`, `is_dll()` and `is_driver()`.
+- Header details: `NT_HEADERS.FILE_HEADER`, `NT_HEADERS.OPTIONAL_HEADER`, `header`, `FileAlignment_Warning` and `SectionAlignment_Warning`.
 - Sections: section parsing with `get_data`, `get_entropy`, hashes and `contains_*` helpers. The list ends where pefile's does: before a section header that is all zeros or has three faults, and after 2,048 sections.
 - Section details: `Misc`, `Misc_PhysicalAddress`, `PointerToRawData_adj`, `VirtualAddress_adj`, `section_min_addr`, `section_max_addr`, `next_section_virtual_address`, `get_PointerToRawData_adj()`, `get_VirtualAddress_adj()` and `entropy_H()`. `get_entropy()` equals pefile's to the last bit.
 - Structures: `name`, `sizeof()`, `get_file_offset()`, `get_field_absolute_offset()`, `get_field_relative_offset()`, `all_zeroes()`, `dump()`, `dump_dict()` and `str()` on every structure and section.

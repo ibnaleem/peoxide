@@ -22,7 +22,7 @@ use crate::load_config::LoadConfigData;
 use crate::resource::ResourceDirData;
 use crate::section::Section;
 use crate::version::VersionLists;
-use crate::{PEFormatError, SaturatingI64, hexdigest, list, missing, no_panic};
+use crate::{PEFormatError, SaturatingI64, bytes, hexdigest, list, missing, no_panic};
 
 /// The file's contents, read into the `bytes` object itself so the file is held only once.
 fn read_file<'py>(py: Python<'py>, path: &std::path::Path) -> PyResult<Bound<'py, PyBytes>> {
@@ -91,6 +91,7 @@ pub(crate) struct PE {
     resources: PyOnceLock<Option<Py<ResourceDirData>>>,
     load_config: PyOnceLock<Option<Py<LoadConfigData>>>,
     version: VersionLists,
+    header: PyOnceLock<Py<PyBytes>>,
     /// Shared with the imports and exports, which read their details from the file when asked.
     pe: Arc<peoxide_core::Pe>,
     data: Py<PyBytes>,
@@ -145,22 +146,24 @@ impl PE {
             })?
             .map_err(|e| PEFormatError::new_err(e.to_string()))?;
         let h = &pe.headers;
+        let file_header = with_flags(
+            py,
+            FileHeader::new(py, h)?,
+            IMAGE_FILE_FLAGS,
+            h.file_header.characteristics.into(),
+        )?;
+        let optional_header = with_flags(
+            py,
+            OptionalHeader::new(py, h)?,
+            DLL_CHARACTERISTICS_FLAGS,
+            h.optional_header.dll_characteristics.into(),
+        )?;
 
         Ok(PE {
             DOS_HEADER: DosHeader::new(py, &h.dos_header)?,
-            NT_HEADERS: NtHeaders::new(py, h)?,
-            FILE_HEADER: with_flags(
-                py,
-                FileHeader::new(py, h)?,
-                IMAGE_FILE_FLAGS,
-                h.file_header.characteristics.into(),
-            )?,
-            OPTIONAL_HEADER: with_flags(
-                py,
-                OptionalHeader::new(py, h)?,
-                DLL_CHARACTERISTICS_FLAGS,
-                h.optional_header.dll_characteristics.into(),
-            )?,
+            NT_HEADERS: NtHeaders::new(py, &(h, &file_header, &optional_header))?,
+            FILE_HEADER: file_header,
+            OPTIONAL_HEADER: optional_header,
             sections: PyList::new(
                 py,
                 pe.sections
@@ -194,6 +197,7 @@ impl PE {
             resources: PyOnceLock::new(),
             load_config: PyOnceLock::new(),
             version: VersionLists::new(py, &pe.version)?,
+            header: PyOnceLock::new(),
             pe: Arc::new(pe),
             data: data.unbind(),
         })
@@ -448,6 +452,33 @@ impl PE {
     #[getter]
     fn __data__(&self, py: Python<'_>) -> Py<PyBytes> {
         self.data.clone_ref(py)
+    }
+
+    /// The file up to the lowest section data, or up to the end of the section table where that
+    /// is later or no section has data.
+    #[getter]
+    fn header(&self, py: Python<'_>) -> Py<PyBytes> {
+        self.header
+            .get_or_init(py, || {
+                let file = self.data.as_bytes(py);
+                let range = peoxide_core::clamp((0, self.pe.header_size), file.len());
+                bytes(py, &file[range])
+            })
+            .clone_ref(py)
+    }
+
+    /// True when `OPTIONAL_HEADER.FileAlignment` is 0x200 or more and not a power of two.
+    #[getter]
+    fn FileAlignment_Warning(&self, py: Python<'_>) -> bool {
+        let file = self.data.as_bytes(py);
+        self.pe.headers.file_alignment_warning(file)
+    }
+
+    /// True when `OPTIONAL_HEADER.SectionAlignment` is below 0x1000 and not FileAlignment.
+    #[getter]
+    fn SectionAlignment_Warning(&self, py: Python<'_>) -> bool {
+        let file = self.data.as_bytes(py);
+        self.pe.headers.section_alignment_warning(file)
     }
 
     /// The little-endian 16-bit value at an RVA, or `None` when it can't be read

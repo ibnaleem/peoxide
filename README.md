@@ -84,7 +84,7 @@ pefile code runs unchanged. They have no effect.
 | Attribute | Contents |
 |---|---|
 | `DOS_HEADER` | Every field, from `e_magic` to `e_lfanew`. `e_res` and `e_res2` are raw bytes. |
-| `NT_HEADERS` | `Signature` |
+| `NT_HEADERS` | `Signature`, and `FILE_HEADER` and `OPTIONAL_HEADER`, the same objects as below. |
 | `FILE_HEADER` | `Machine`, `NumberOfSections`, `TimeDateStamp`, `PointerToSymbolTable`, `NumberOfSymbols`, `SizeOfOptionalHeader`, `Characteristics` |
 | `OPTIONAL_HEADER` | Every PE32 and PE32+ field, from `Magic` to `NumberOfRvaAndSizes`. `BaseOfData` is `None` on PE32+. `DATA_DIRECTORY` lists each directory's `name`, `VirtualAddress` and `Size`. |
 | `sections` | List of sections with `Name` (8 raw bytes), `Misc_VirtualSize`, `VirtualAddress`, `SizeOfRawData`, `PointerToRawData`, `PointerToRelocations`, `PointerToLinenumbers`, `NumberOfRelocations`, `NumberOfLinenumbers`, `Characteristics`. `Misc` and `Misc_PhysicalAddress` are other names of `Misc_VirtualSize`. `PointerToRawData_adj` and `VirtualAddress_adj` are the two addresses after the rounding described below. The section holds the RVAs from `section_min_addr` up to, but not including, `section_max_addr`, and `next_section_virtual_address` is the `VirtualAddress` of the section after it, or `None` for the last. |
@@ -101,6 +101,8 @@ pefile code runs unchanged. They have no effect.
 | `RICH_HEADER` | The decoded Rich header, with `checksum`, `values` (flattened `comp_id, count` pairs), `key`, `raw_data` and `clear_data`, or `None` when the file has none. |
 | `DIRECTORY_ENTRY_EXPORT` | Has `struct` (`Characteristics`, `TimeDateStamp`, `MajorVersion`, `MinorVersion`, `Name`, `Base`, `NumberOfFunctions`, `NumberOfNames`, `AddressOfFunctions`, `AddressOfNames`, `AddressOfNameOrdinals`), `name` (the module's own name, as bytes) and `symbols`, a list where each symbol has `name` (bytes or `None`), `ordinal`, `address` (RVA) and `forwarder` (bytes or `None`). In a damaged file `address` is `None` for a function that the table counts but has no data for. A symbol with a name also has the file offsets `ordinal_offset` and `address_offset` (its entries in the ordinal and function tables), `name_offset`, and `forwarder_offset`, which is `None` when it has no forwarder. As in pefile, a symbol without a name lacks these four, so check with `hasattr`. `struct` and `name` are `None` when the file has no readable export directory. |
 | `PE_TYPE` | `0x10b` for PE32 or `0x20b` for PE32+, and `None` when `OPTIONAL_HEADER.Magic` is anything else. |
+| `header` | The file's first bytes, up to where the first section's data starts, or to the end of the section table when that is later. |
+| `FileAlignment_Warning`, `SectionAlignment_Warning` | `True` when `FileAlignment` is 0x200 or more and not a power of two, and when `SectionAlignment` is below 0x1000 and differs from `FileAlignment`. As in pefile, both are `False` in a file without a section header. |
 | `__data__` | The whole file as `bytes`. |
 
 Flags read as booleans, as in pefile. `FILE_HEADER.IMAGE_FILE_DLL`,

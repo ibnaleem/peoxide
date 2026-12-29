@@ -6,7 +6,7 @@ use goblin::pe::header::{DOS_MAGIC, PE_MAGIC};
 use goblin::pe::optional_header::MAGIC_64;
 use goblin::pe::section_table::SIZEOF_SECTION_TABLE;
 
-use crate::address::{SECTOR_MASK, aligned_virtual_address};
+use crate::address::{PAGE_SIZE, SECTOR_MASK, aligned_virtual_address};
 use crate::layout::{self, Layout};
 use crate::{DataDirectory, Error, Section};
 
@@ -16,6 +16,7 @@ const FILE_HEADER_SIZE: usize = 20;
 const MAX_DATA_DIRECTORIES: usize = 16;
 const MAX_SECTIONS: usize = 0x800;
 const MAX_VIRTUAL_EXTENT: u32 = 0x1000_0000;
+const MIN_VALID_FILE_ALIGNMENT: u32 = 0x200;
 
 pub struct DosHeader {
     pub e_magic: u16,
@@ -112,6 +113,33 @@ impl Headers {
 
     pub(crate) fn section_table_offset(&self) -> usize {
         self.optional_header_offset() + self.file_header.size_of_optional_header as usize
+    }
+
+    /// pefile's `FileAlignment_Warning`: FileAlignment is at least 0x200 and no power of two.
+    pub fn file_alignment_warning(&self, data: &[u8]) -> bool {
+        let alignment = self.optional_header.file_alignment;
+        alignment >= MIN_VALID_FILE_ALIGNMENT
+            && !alignment.is_power_of_two()
+            && self.has_section_header(data)
+    }
+
+    /// pefile's `SectionAlignment_Warning`: SectionAlignment is below a page and unlike
+    /// FileAlignment.
+    pub fn section_alignment_warning(&self, data: &[u8]) -> bool {
+        let header = &self.optional_header;
+        header.section_alignment < PAGE_SIZE
+            && header.section_alignment != header.file_alignment
+            && self.has_section_header(data)
+    }
+
+    /// Whether the section table starts with a header that is not all zeros. pefile checks the
+    /// alignments as it reads one, even one it then leaves out, and never without one.
+    fn has_section_header(&self, data: &[u8]) -> bool {
+        self.file_header.number_of_sections > 0
+            && data
+                .get(self.section_table_offset()..)
+                .and_then(|table| table.first_chunk::<SIZEOF_SECTION_TABLE>())
+                .is_some_and(|header| header.iter().any(|&byte| byte != 0))
     }
 }
 
