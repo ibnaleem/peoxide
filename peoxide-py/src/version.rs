@@ -1,6 +1,9 @@
-use peoxide_core::layout;
+use std::sync::Arc;
+
+use peoxide_core::{StringEntry, StringTable, layout};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
 use crate::structure::Structure;
@@ -33,26 +36,77 @@ py_class!(
     FileDateLS: u32 = c.file_date_ls,
 });
 
-fn bytes_dict<'a>(
-    py: Python<'_>,
-    pairs: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+/// A dict with what `value` makes of each string in the table, under the string's key.
+fn strings_dict<'py, V: IntoPyObject<'py>>(
+    py: Python<'py>,
+    table: &StringTable,
+    value: impl Fn(&StringEntry) -> V,
 ) -> PyResult<Py<PyDict>> {
     let dict = PyDict::new(py);
-    for (key, value) in pairs {
-        dict.set_item(PyBytes::new(py, key), PyBytes::new(py, value))?;
+    for entry in &table.entries {
+        dict.set_item(PyBytes::new(py, &entry.key), value(entry))?;
     }
     Ok(dict.unbind())
 }
 
-py_class!(
-    StringTableStruct from peoxide_core::StringTable as (py, c),
-    Structure::new(&layout::STRING_TABLE, c.header.file_offset) => {
-    Length: u16 = c.header.length,
-    ValueLength: u16 = c.header.value_length,
-    Type: u16 = c.header.type_,
-    LangID: Py<PyBytes> = bytes(py, &c.lang_id),
-    entries: Py<PyDict> = bytes_dict(py, c.entries.iter().map(|(k, v)| (&k[..], &v[..])))?,
-});
+#[pyclass(frozen, extends = Structure, module = "peoxide")]
+struct StringTableStruct {
+    #[pyo3(get)]
+    Length: u16,
+    #[pyo3(get)]
+    ValueLength: u16,
+    #[pyo3(get)]
+    Type: u16,
+    #[pyo3(get)]
+    LangID: Py<PyBytes>,
+    #[pyo3(get)]
+    entries: Py<PyDict>,
+    table: Arc<StringTable>,
+    /// Built on first access, like `entries_lengths`, because few callers want them.
+    entries_offsets: PyOnceLock<Py<PyDict>>,
+    entries_lengths: PyOnceLock<Py<PyDict>>,
+}
+
+impl StringTableStruct {
+    fn new(py: Python<'_>, table: &Arc<StringTable>) -> PyResult<Py<Self>> {
+        let header = table.header;
+        let base = Structure::new(&layout::STRING_TABLE, header.file_offset);
+        let fields = StringTableStruct {
+            Length: header.length,
+            ValueLength: header.value_length,
+            Type: header.type_,
+            LangID: bytes(py, &table.lang_id),
+            entries: strings_dict(py, table, |e| PyBytes::new(py, &e.value))?,
+            table: Arc::clone(table),
+            entries_offsets: PyOnceLock::new(),
+            entries_lengths: PyOnceLock::new(),
+        };
+        Py::new(py, (fields, base))
+    }
+}
+
+#[pymethods]
+impl StringTableStruct {
+    /// Where each string's key and value start in the file.
+    #[getter]
+    fn entries_offsets(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        self.entries_offsets
+            .get_or_try_init(py, || {
+                strings_dict(py, &self.table, |e| (e.key_offset, e.value_offset))
+            })
+            .map(|d| d.clone_ref(py))
+    }
+
+    /// The lengths of each string's key and value in `entries`, in bytes.
+    #[getter]
+    fn entries_lengths(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
+        self.entries_lengths
+            .get_or_try_init(py, || {
+                strings_dict(py, &self.table, |e| (e.key.len(), e.value.len()))
+            })
+            .map(|d| d.clone_ref(py))
+    }
+}
 
 /// `entry` is missing, as in pefile, when the Var holds no complete word pair.
 #[pyclass(frozen, extends = Structure, module = "peoxide")]

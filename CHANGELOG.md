@@ -25,9 +25,9 @@ peoxide has not been released yet. Everything below is on `main`.
 - Debug: `DIRECTORY_ENTRY_DEBUG` with CodeView, MISC and EX DLL characteristics entries.
 - Rich header: `RICH_HEADER` and `get_rich_header_hash`.
 - Relocations: `DIRECTORY_ENTRY_BASERELOC`.
-- Resources: `DIRECTORY_ENTRY_RESOURCE`, built on first access.
+- Resources: `DIRECTORY_ENTRY_RESOURCE`, built on first access, with `rva_ptr` on an entry's name.
 - Strings: RT_STRING tables in the resource directory.
-- Version info: RT_VERSION decoded into `VS_VERSIONINFO`, `VS_FIXEDFILEINFO` and `FileInfo`.
+- Version info: RT_VERSION decoded into `VS_VERSIONINFO`, `VS_FIXEDFILEINFO` and `FileInfo`, with `entries_offsets` and `entries_lengths` on each string table.
 - Constants: pefile's module-level lookup tables, such as `peoxide.MACHINE_TYPE` and `peoxide.SUBLANG`, the `(name, value)` lists behind them, and its other module-level data: signatures, magic numbers, `MAX_*` limits, `UWOP_*` codes, `allowed_filename`, `allowed_function_name`, `STRUCT_SIZEOF_TYPES` and `fast_load`.
 - Input: `PE(data=...)` accepts in-memory bytes.
 - Errors: a file whose headers pefile refuses raises `PEFormatError`. One with a damaged Rich header, an unknown optional header magic (`PE_TYPE` is then `None`), more than 16 data directories, a section name such as `/nope`, or an optional header or section table cut off by the end of the file parses wherever it does in pefile.

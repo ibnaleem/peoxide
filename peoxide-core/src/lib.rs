@@ -37,7 +37,9 @@ pub use goblin::pe::section_table::SectionTable as Section;
 pub use headers::*;
 pub use imphash::ordinal_name;
 pub use rich::RichHeader;
-pub use version::{BlockHeader, FileInfo, FixedFileInfo, StringTable, Var, Version, VersionInfo};
+pub use version::{
+    BlockHeader, FileInfo, FixedFileInfo, StringEntry, StringTable, Var, Version, VersionInfo,
+};
 
 use goblin::pe::{characteristic, subsystem};
 

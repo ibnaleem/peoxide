@@ -259,7 +259,7 @@ def resource_tree(directory):
             (
                 e.struct.Name,
                 e.struct.OffsetToData,
-                e.name and e.name.string,
+                e.name and (e.name.string, e.name.rva_ptr),
                 e.id,
                 resource_tree(e.directory)
                 if hasattr(e, "directory")
@@ -286,11 +286,14 @@ def version_info(pe):
     def each(obj, attr, convert):
         return [convert(item) for item in getattr(obj, attr)] if hasattr(obj, attr) else None
 
+    def strings(t):
+        return [list(d.items()) for d in (t.entries, t.entries_offsets, t.entries_lengths)]
+
     def block(b):
         return (
             fields(b, VERSION_HEADER_FIELDS),
             b.Key,
-            each(b, "StringTable", lambda t: (fields(t, VERSION_HEADER_FIELDS), t.LangID, list(t.entries.items()))),
+            each(b, "StringTable", lambda t: (fields(t, VERSION_HEADER_FIELDS), t.LangID, strings(t))),
             each(b, "Var", lambda v: (fields(v, VERSION_HEADER_FIELDS), getattr(v, "entry", None))),
         )
 

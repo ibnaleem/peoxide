@@ -886,6 +886,7 @@ class _ResourceDataStruct(_Structure):
 @final
 class _ResourceName:
     string: bytes | None
+    rva_ptr: int
     def decode(self, *args: Any) -> str: ...
 
 @final
@@ -940,6 +941,9 @@ class _StringTableStruct(_Structure):
     Type: int
     LangID: bytes
     entries: dict[bytes, bytes]
+    # Of the key and the value.
+    entries_offsets: dict[bytes, tuple[int, int]]
+    entries_lengths: dict[bytes, tuple[int, int]]
 
 @final
 class _VarStruct(_Structure):

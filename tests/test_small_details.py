@@ -242,7 +242,7 @@ def assert_same_strings(data):
 
 
 def test_version_strings_are_where_the_offsets_say():
-    data = version_dll(table(text("CompanyName", "caf\xe9"), text("Empty", "")), table(text("Other", "x")))
+    data = version_dll(table(text("CompanyName", "caf\xe9"), text("Empty", "")), table(text("Other", "x" * 60)))
     first, second = assert_same_strings(data)
     entries, offsets, lengths = map(dict, first)
     assert entries == {b"CompanyName": "caf\xe9".encode(), b"Empty": b""}

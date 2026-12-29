@@ -8,6 +8,8 @@
 //! resource as its key: gigabytes from a small file. One budget per PE bounds the strings
 //! read here, and parsing stops where it runs out, unlike pefile.
 
+use std::sync::Arc;
+
 use crate::budget::ByteBudget;
 use crate::{Pe, ResourceChild, ResourceData};
 
@@ -62,7 +64,7 @@ pub struct FileInfo {
     pub header: BlockHeader,
     pub key: Vec<u8>,
     /// Set on a StringFileInfo block whose `Type` is 0 or 1 and `ValueLength` is 0.
-    pub string_table: Option<Vec<StringTable>>,
+    pub string_table: Option<Vec<Arc<StringTable>>>,
     /// Set on a VarFileInfo block under the same condition.
     pub var: Option<Vec<Var>>,
 }
@@ -71,7 +73,16 @@ pub struct StringTable {
     pub header: BlockHeader,
     pub lang_id: Vec<u8>,
     /// pefile's `entries` dict: insertion order, a repeated key keeps its first place.
-    pub entries: Vec<(Vec<u8>, Vec<u8>)>,
+    pub entries: Vec<StringEntry>,
+}
+
+/// One string of a table, in UTF-8, with the file offsets of its UTF-16 key and value.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StringEntry {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub key_offset: i64,
+    pub value_offset: i64,
 }
 
 pub struct Var {
@@ -144,10 +155,10 @@ fn word(raw: &[u8], start: i64) -> Option<u16> {
     (b.len() == 2).then(|| u16_at(b, 0))
 }
 
-fn insert(entries: &mut Vec<(Vec<u8>, Vec<u8>)>, key: Vec<u8>, value: Vec<u8>) {
-    match entries.iter_mut().find(|(k, _)| *k == key) {
-        Some(slot) => slot.1 = value,
-        None => entries.push((key, value)),
+fn insert(entries: &mut Vec<StringEntry>, entry: StringEntry) {
+    match entries.iter_mut().find(|e| e.key == entry.key) {
+        Some(slot) => *slot = entry,
+        None => entries.push(entry),
     }
 }
 
@@ -179,7 +190,7 @@ impl Block<'_> {
             .then_some(string)
     }
 
-    fn string_tables(&self, mut offset: i64, file_info_length: u16) -> Vec<StringTable> {
+    fn string_tables(&self, mut offset: i64, file_info_length: u16) -> Vec<Arc<StringTable>> {
         let mut tables = Vec::new();
         while let Some(header) = block_header(self.raw, self.start, offset) {
             let Some(lang_id) = self.string(offset + HEADER_SIZE, DEFAULT_MAX_UNITS) else {
@@ -189,11 +200,11 @@ impl Block<'_> {
                 after_key(offset, &lang_id, self.base),
                 offset + header.length as i64,
             );
-            tables.push(StringTable {
+            tables.push(Arc::new(StringTable {
                 header,
                 lang_id,
                 entries,
-            });
+            }));
             let next = dword_align(header.length as i64 + offset, self.base);
             if next <= offset {
                 break;
@@ -207,31 +218,37 @@ impl Block<'_> {
         tables
     }
 
-    fn strings(&self, mut offset: i64, end: i64) -> Vec<(Vec<u8>, Vec<u8>)> {
+    fn strings(&self, mut offset: i64, end: i64) -> Vec<StringEntry> {
         let mut entries = Vec::new();
         while offset < end {
             let Some(header) = block_header(self.raw, self.start, offset) else {
                 break;
             };
-            let key_offset = offset + HEADER_SIZE;
-            let Some(key) = self.string(key_offset, DEFAULT_MAX_UNITS) else {
+            let key_start = offset + HEADER_SIZE;
+            let Some(key) = self.string(key_start, DEFAULT_MAX_UNITS) else {
                 break;
             };
-            if self.pe.offset_from_rva(self.base + key_offset).is_none() {
-                break;
-            }
-            let value_offset = dword_align(2 * (key.len() as i64 + 1) + key_offset, self.base);
-            let Some(value) = self.string(value_offset, header.value_length as i64) else {
+            let Some(key_offset) = self.pe.offset_from_rva(self.base + key_start) else {
                 break;
             };
-            if self.pe.offset_from_rva(self.base + value_offset).is_none() {
+            let value_start = dword_align(2 * (key.len() as i64 + 1) + key_start, self.base);
+            let Some(value) = self.string(value_start, header.value_length as i64) else {
                 break;
-            }
+            };
+            let Some(value_offset) = self.pe.offset_from_rva(self.base + value_start) else {
+                break;
+            };
             let next = match header.length {
                 0 => end,
                 length => dword_align(length as i64 + offset, self.base),
             };
-            insert(&mut entries, key, value);
+            let entry = StringEntry {
+                key,
+                value,
+                key_offset,
+                value_offset,
+            };
+            insert(&mut entries, entry);
             if next <= offset {
                 break;
             }
@@ -407,17 +424,17 @@ mod tests {
 
     #[test]
     fn repeated_key_keeps_first_place() {
+        let entry = |key: &[u8], value: &[u8], at| StringEntry {
+            key: key.to_vec(),
+            value: value.to_vec(),
+            key_offset: at,
+            value_offset: at + 4,
+        };
         let mut entries = Vec::new();
-        insert(&mut entries, b"a".to_vec(), b"1".to_vec());
-        insert(&mut entries, b"b".to_vec(), b"2".to_vec());
-        insert(&mut entries, b"a".to_vec(), b"3".to_vec());
-        assert_eq!(
-            entries,
-            vec![
-                (b"a".to_vec(), b"3".to_vec()),
-                (b"b".to_vec(), b"2".to_vec())
-            ]
-        );
+        insert(&mut entries, entry(b"a", b"1", 0));
+        insert(&mut entries, entry(b"b", b"2", 8));
+        insert(&mut entries, entry(b"a", b"3", 16));
+        assert_eq!(entries, [entry(b"a", b"3", 16), entry(b"b", b"2", 8)]);
     }
 
     #[test]
@@ -436,10 +453,9 @@ mod tests {
         assert_eq!(strings.key, b"StringFileInfo");
         let table = &strings.string_table.as_ref().unwrap()[0];
         assert_eq!(table.lang_id, b"040904B0");
-        assert_eq!(
-            table.entries[0],
-            (b"CompanyName".to_vec(), b"peoxide".to_vec())
-        );
+        let company = &table.entries[0];
+        assert_eq!(company.key, b"CompanyName");
+        assert_eq!(company.value, b"peoxide");
         assert_eq!(vars.key, b"VarFileInfo");
         let entry = vars.var.as_ref().unwrap()[0].entry.as_ref().unwrap();
         assert_eq!(
