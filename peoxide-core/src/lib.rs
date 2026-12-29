@@ -156,7 +156,7 @@ pub fn parse(data: &[u8]) -> Result<Pe, Error> {
         version: Version::default(),
     };
     // These directories are read through RVAs, which need the section layouts above.
-    pe.exports = pe.parse_exports(data);
+    pe.exports = pe.parse_exports(data, &mut |_| {});
     (pe.imports, pe.delay_imports) = pe.parse_import_directories(data);
     pe.debug = pe.parse_debug_directory(data);
     pe.resources = pe.parse_resources(data);

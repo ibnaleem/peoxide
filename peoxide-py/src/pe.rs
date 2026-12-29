@@ -483,10 +483,11 @@ impl PE {
         self.pe.headers.section_alignment_warning(file)
     }
 
-    /// pefile's warnings about the headers and the sections, in pefile's order. Those about the
-    /// data directories, such as imports and resources, are not in the list yet, so an empty
-    /// list does not mean that pefile has none. Worked out on the first call, which reads the
-    /// whole file. Every call returns the same list.
+    /// pefile's warnings about the headers, the sections, imports, delay imports, bound imports
+    /// and exports, in pefile's order. Those about the other data directories, such as resources
+    /// and relocations, are not in the list yet, so an empty list does not mean that pefile has
+    /// none. Worked out on the first call, which reads the whole file. Every call returns the
+    /// same list.
     fn get_warnings(&self, py: Python<'_>) -> PyResult<Py<PyList>> {
         self.warnings
             .get_or_try_init(py, || {

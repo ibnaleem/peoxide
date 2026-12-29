@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 
 use crate::layout::{self, Layout};
+use crate::warnings::{Warn, warn_of_short_structure};
 use crate::{ImportDll, ImportSymbol, Pe};
 
 /// pefile's cap on thunk-table entries read per file, across imports and delay imports.
@@ -15,9 +16,13 @@ const MAX_EMPTY_DESCRIPTORS: u32 = 5;
 const MACHINE_I386: u16 = 0x14c;
 
 /// Where the two directories differ. Field positions count 4-byte words.
-struct DirectoryKind {
+pub(crate) struct DirectoryKind {
     index: usize,
     delay: bool,
+    /// What pefile's warnings call the directory, and what it lists.
+    title: &'static str,
+    data_title: &'static str,
+    layout: &'static Layout,
     descriptor_size: i64,
     attributes: Option<usize>,
     name: usize,
@@ -29,9 +34,12 @@ struct DirectoryKind {
 }
 
 /// `IMAGE_IMPORT_DESCRIPTOR`.
-const IMPORTS: DirectoryKind = DirectoryKind {
+pub(crate) const IMPORTS: DirectoryKind = DirectoryKind {
     index: 1,
     delay: false,
+    title: "import",
+    data_title: "Import data",
+    layout: &layout::IMPORT_DESCRIPTOR,
     descriptor_size: 20,
     attributes: None,
     name: 3,
@@ -41,9 +49,12 @@ const IMPORTS: DirectoryKind = DirectoryKind {
 };
 
 /// `IMAGE_DELAYLOAD_DESCRIPTOR`.
-const DELAY_IMPORTS: DirectoryKind = DirectoryKind {
+pub(crate) const DELAY_IMPORTS: DirectoryKind = DirectoryKind {
     index: 13,
     delay: true,
+    title: "Delay import",
+    data_title: "import data",
+    layout: &layout::DELAY_IMPORT_DESCRIPTOR,
     descriptor_size: 32,
     attributes: Some(0),
     name: 1,
@@ -182,11 +193,11 @@ impl HintNameRvas {
     }
 }
 
-/// What a thunk read can yield: pefile treats a failed read and a bogus ordinal differently.
-enum ThunkTable {
-    Unreadable,
-    Entries(Vec<u64>),
-}
+/// pefile reports a file as packed if this many of its imports have names that start with one of
+/// `PACKER_IMPORTS`, and it has fewer than `MIN_UNPACKED_IMPORTS` in all.
+const SUSPICIOUS_IMPORTS: usize = 2;
+const PACKER_IMPORTS: [&[u8]; 2] = [b"LoadLibrary", b"GetProcAddress"];
+const MIN_UNPACKED_IMPORTS: usize = 20;
 
 impl Pe {
     /// The bytes pefile's `get_data` returns, which can be fewer than `len`; `None` where it
@@ -220,8 +231,9 @@ impl Pe {
         }
     }
 
-    /// pefile's `get_import_table`. `symbols_read` counts every entry read in the file, the
-    /// terminator included, and the table stops short once it passes `MAX_IMPORT_SYMBOLS`.
+    /// pefile's `get_import_table`, empty where it drops the table. `symbols_read` counts every
+    /// entry read in the file, the terminator included, and the table stops short once it passes
+    /// `MAX_IMPORT_SYMBOLS`.
     fn thunk_table(
         &self,
         data: &[u8],
@@ -229,23 +241,36 @@ impl Pe {
         max_length: i64,
         vas: bool,
         symbols_read: &mut u32,
-    ) -> ThunkTable {
+        warn: &mut Warn,
+    ) -> Vec<u64> {
         let size = self.thunk_size();
         let mut entries = Vec::new();
         let mut rva = start;
         let mut hint_names = HintNameRvas::default();
-        while rva != 0 && rva < start.saturating_add(max_length) {
+        while rva != 0 {
+            if rva >= start.saturating_add(max_length) {
+                warn(format_args!(
+                    "Error parsing the import table. Entries go beyond bounds."
+                ));
+                break;
+            }
             if *symbols_read > MAX_IMPORT_SYMBOLS {
+                warn(format_args!(
+                    "Excessive number of imports {symbols_read} (>{MAX_IMPORT_SYMBOLS})"
+                ));
                 break;
             }
             *symbols_read += 1;
             // pefile checks before each read, so a table that tips over on its last entry is
             // kept only when the length bound or the symbol cap ends the walk first.
             if hint_names.looks_bogus() {
-                return ThunkTable::Entries(Vec::new());
+                return Vec::new();
             }
             let Some(raw) = self.uint_at_rva(data, rva, size) else {
-                return ThunkTable::Unreadable;
+                warn(format_args!(
+                    "Error parsing the import table. Invalid data at RVA: {rva:#x}"
+                ));
+                return Vec::new();
             };
             // pefile ends the table at a zero in the file. A VA equal to ImageBase becomes a zero
             // that stays in the table.
@@ -254,11 +279,15 @@ impl Pe {
             }
             let value = if vas { self.normalize_va(raw) } else { raw };
             if (start..=rva).contains(&(value as i64)) {
+                warn(format_args!(
+                    "Error parsing the import table. AddressOfData overlaps with THUNK_DATA for \
+                     THUNK at RVA {rva:#x}"
+                ));
                 break;
             }
             if value & self.ordinal_flag() != 0 {
                 if value & 0x7FFF_FFFF > MAX_ORDINAL {
-                    return ThunkTable::Entries(Vec::new());
+                    return Vec::new();
                 }
             } else if value != 0 {
                 hint_names.add(value);
@@ -266,29 +295,33 @@ impl Pe {
             entries.push(value);
             rva += size as i64;
         }
-        ThunkTable::Entries(entries)
+        entries
     }
 
-    /// pefile's `parse_imports` for a descriptor's lookup and address tables; `None` where
-    /// it raises and the descriptor is dropped. Sets the lengths in `tables`.
+    /// pefile's `parse_imports` for a descriptor's lookup and address tables. Fails with pefile's
+    /// text where it raises and the descriptor is dropped. Sets the lengths in `tables`.
     fn import_symbols(
         &self,
         data: &[u8],
         tables: &mut ImportTables,
         max_length: i64,
         symbols_read: &mut u32,
-    ) -> Option<Vec<ImportSymbol>> {
-        let entries = |table| match table {
-            ThunkTable::Entries(entries) => entries,
-            ThunkTable::Unreadable => Vec::new(),
-        };
+        warn: &mut Warn,
+    ) -> Result<Vec<ImportSymbol>, &'static str> {
+        const INVALID_ENTRIES: &str = "Invalid entries, aborting parsing.";
         let vas = tables.vas;
         // pefile reads both tables, so both count towards the cap.
-        let lookup = entries(self.thunk_table(data, tables.lookup, max_length, vas, symbols_read));
-        let addresses =
-            entries(self.thunk_table(data, tables.addresses, max_length, vas, symbols_read));
+        let mut read = |start| self.thunk_table(data, start, max_length, vas, symbols_read, warn);
+        let (lookup, addresses) = (read(tables.lookup), read(tables.addresses));
         tables.lookup_len = lookup.len() as u32;
         tables.addresses_len = addresses.len() as u32;
+        if lookup.is_empty() && addresses.is_empty() {
+            warn(format_args!(
+                "Damaged Import Table information. ILT and/or IAT appear to be broken. \
+                 OriginalFirstThunk: {:#x} FirstThunk: {:#x}",
+                tables.lookup, tables.addresses
+            ));
+        }
         let table = if lookup.is_empty() { addresses } else { lookup };
         let address_mask = self.ordinal_flag() - 1;
         let mut symbols = Vec::new();
@@ -307,15 +340,16 @@ impl Pe {
                 continue;
             }
             if value == 0 {
-                return None;
+                return Err(INVALID_ENTRIES);
             }
             // Only a hint mapped nowhere drops the table. One that is cut short reads as None.
             let hint_rva = (value & address_mask) as i64;
-            let hint = <[u8; 2]>::try_from(self.bytes_at(data, hint_rva, 2)?).ok();
+            let hint = self.bytes_at(data, hint_rva, 2).ok_or(INVALID_ENTRIES)?;
+            let hint = <[u8; 2]>::try_from(hint).ok();
             let name = self.string_at_rva(data, (value as i64).saturating_add(2), MAX_NAME_LENGTH);
             if !is_valid_function_name(name) {
                 if invalid_names > MAX_LEADING_INVALID_NAMES && invalid_names == index {
-                    return None;
+                    return Err("Too many invalid names, aborting parsing.");
                 }
                 invalid_names += 1;
             } else if !name.is_empty() {
@@ -327,7 +361,7 @@ impl Pe {
                 });
             }
         }
-        Some(symbols)
+        Ok(symbols)
     }
 
     /// Virtual address of a symbol's IAT slot (image base + RVA), as pefile reports it.
@@ -351,7 +385,7 @@ impl Pe {
         } else {
             &IMPORTS
         };
-        self.descriptor_at(data, tables.descriptor, kind)
+        self.descriptor_at(data, tables.descriptor, kind, &mut |_| {})
     }
 
     /// Reads a symbol's thunks again. `None` only for the `tables` of another file.
@@ -403,9 +437,8 @@ impl Pe {
     /// carried from the first into the second.
     pub(crate) fn parse_import_directories(&self, data: &[u8]) -> (Vec<ImportDll>, Vec<ImportDll>) {
         let mut symbols_read = 0;
-        let imports = self.import_directory(data, &IMPORTS, &mut symbols_read);
-        let delay_imports = self.import_directory(data, &DELAY_IMPORTS, &mut symbols_read);
-        (imports, delay_imports)
+        let mut read = |kind| self.import_directory(data, kind, &mut symbols_read, &mut |_| {});
+        (read(&IMPORTS), read(&DELAY_IMPORTS))
     }
 
     /// A descriptor's fields; `None` at the all-zero terminator or where it cannot be read.
@@ -414,10 +447,23 @@ impl Pe {
         data: &[u8],
         rva: i64,
         kind: &DirectoryKind,
+        warn: &mut Warn,
     ) -> Option<ImportDescriptor> {
-        let file_offset = self.offset_from_rva(rva)?;
-        let bytes = self.bytes_at(data, rva, kind.descriptor_size)?;
-        if bytes.len() as i64 != kind.descriptor_size || bytes.iter().all(|&b| b == 0) {
+        let found = self
+            .offset_from_rva(rva)
+            .zip(self.bytes_at(data, rva, kind.descriptor_size));
+        let Some((file_offset, bytes)) = found else {
+            warn(format_args!(
+                "Error parsing the {} directory at RVA: {rva:#x}",
+                kind.title
+            ));
+            return None;
+        };
+        if bytes.len() as i64 != kind.descriptor_size {
+            warn_of_short_structure(kind.layout, file_offset, warn);
+            return None;
+        }
+        if bytes.iter().all(|&b| b == 0) {
             return None;
         }
         let mut fields = [0; 8];
@@ -463,11 +509,12 @@ impl Pe {
     }
 
     /// pefile's `parse_import_directory` and `parse_delay_import_directory`.
-    fn import_directory(
+    pub(crate) fn import_directory(
         &self,
         data: &[u8],
         kind: &DirectoryKind,
         symbols_read: &mut u32,
+        warn: &mut Warn,
     ) -> Vec<ImportDll> {
         let Some(directory) = self.headers.optional_header.data_directory.get(kind.index) else {
             return Vec::new();
@@ -478,7 +525,7 @@ impl Pe {
         // A descriptor either has symbols, which count towards MAX_IMPORT_SYMBOLS, or is one of
         // the few empty ones allowed, so the walk ends even where sections repeat the same bytes.
         while rva != 0 {
-            let Some(descriptor) = self.descriptor_at(data, rva, kind) else {
+            let Some(descriptor) = self.descriptor_at(data, rva, kind, warn) else {
                 break;
             };
             let field = |i: usize| i64::from(descriptor.fields[i]);
@@ -495,9 +542,19 @@ impl Pe {
             let max_length = self.table_max_length(&tables, rva, descriptor.file_offset);
             // pefile reads the tables before it checks the error count.
             let symbols = self
-                .import_symbols(data, &mut tables, max_length, symbols_read)
-                .unwrap_or_default();
+                .import_symbols(data, &mut tables, max_length, symbols_read, warn)
+                .unwrap_or_else(|reason| {
+                    warn(format_args!(
+                        "Error parsing the {} directory. Invalid {} at RVA: {rva:#x} ({reason})",
+                        kind.title, kind.data_title
+                    ));
+                    Vec::new()
+                });
             if empty_descriptors > MAX_EMPTY_DESCRIPTORS {
+                warn(format_args!(
+                    "Too many errors parsing the {} directory. Invalid import data at RVA: {rva:#x}",
+                    kind.title
+                ));
                 break;
             }
             if symbols.is_empty() {
@@ -505,6 +562,9 @@ impl Pe {
                 continue;
             }
             if kind.drops_descriptor_over_cap && *symbols_read > MAX_IMPORT_SYMBOLS {
+                warn(format_args!(
+                    "Error, too many imported symbols {symbols_read} (>{MAX_IMPORT_SYMBOLS})"
+                ));
                 break;
             }
             let dll = self.dll_name(data, field(kind.name));
@@ -517,6 +577,19 @@ impl Pe {
             }
         }
         dlls
+    }
+
+    /// pefile's last check of the import directory. It also looks at the names it gives to
+    /// ordinals, but none of those starts like the ones it searches for.
+    pub(crate) fn warn_of_packed_imports(&self, warn: &mut Warn) {
+        let imports = || self.imports.iter().flat_map(|dll| &dll.imports);
+        let names = imports().filter_map(|symbol| symbol.name.as_deref());
+        let suspicious = names.filter(|name| PACKER_IMPORTS.iter().any(|i| name.starts_with(i)));
+        if suspicious.count() == SUSPICIOUS_IMPORTS && imports().count() < MIN_UNPACKED_IMPORTS {
+            warn(format_args!(
+                "Imported symbols contain entries typical of packed executables."
+            ));
+        }
     }
 }
 

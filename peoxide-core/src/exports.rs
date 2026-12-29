@@ -2,12 +2,15 @@
 //! stop at 8,192 symbols or at 120 ordinals of one function, which real DLLs exceed, and does
 //! not cut names at 512 bytes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fmt::{self, Display, Formatter, Write};
 use std::ops::Range;
 
 use goblin::pe::export::ExportDirectoryTable;
 
 use crate::address::until_nul;
+use crate::layout::EXPORT_DIRECTORY;
+use crate::warnings::{Warn, warn_of_short_structure, warn_of_unmapped_rva};
 use crate::{DataDirectory, Pe, clamp};
 
 const DIRECTORY_SIZE: i64 = 40;
@@ -89,6 +92,8 @@ struct Strings<'a> {
     heads: usize,
     /// Bytes left for what follows them. Once spent, strings are cut there, as pefile cuts names.
     tails: usize,
+    /// The entries have read too much, so the exports found are not all that pefile finds.
+    spent: bool,
 }
 
 impl<'a> Strings<'a> {
@@ -98,26 +103,26 @@ impl<'a> Strings<'a> {
             data,
             heads: data.len().saturating_add(MAX_SYMBOLS * MAX_NAME_LENGTH),
             tails: data.len(),
+            spent: false,
         }
     }
 
-    /// The export name at `rva`, or `None` at one pefile refuses or once the entries have read
-    /// too much. Every export gets here, so one pass finds both the NUL and a bad byte.
-    fn name(&mut self, rva: u32) -> Option<&'a [u8]> {
+    /// The export name at `rva`, or `None` at one pefile refuses. Every export gets here, so one
+    /// pass finds both the NUL and a bad byte.
+    fn name(&mut self, rva: u32) -> Result<Option<&'a [u8]>, OutOfBudget> {
         let bytes = self.window(rva, usize::MAX);
         let is_other = |&b: &u8| !NAME_BYTES[usize::from(b)];
         let mut end = bytes.iter().position(is_other).unwrap_or(bytes.len());
         if bytes.get(end).is_some_and(|&b| b != 0) {
             if end < MAX_NAME_LENGTH {
-                return None;
+                return Ok(None);
             }
             end += until_nul(&bytes[end..]).len();
         }
-        self.charge(&bytes[..end])
+        self.charge(&bytes[..end]).map(Some)
     }
 
-    /// The forwarder at `rva`, or `None` once the entries have read too much.
-    fn forwarder(&mut self, rva: u32) -> Option<&'a [u8]> {
+    fn forwarder(&mut self, rva: u32) -> Result<&'a [u8], OutOfBudget> {
         self.charge(until_nul(self.window(rva, MAX_STRING_LENGTH)))
     }
 
@@ -128,11 +133,15 @@ impl<'a> Strings<'a> {
         self.pe.string_window(self.data, rva.into(), max_length)
     }
 
-    fn charge(&mut self, text: &'a [u8]) -> Option<&'a [u8]> {
+    fn charge(&mut self, text: &'a [u8]) -> Result<&'a [u8], OutOfBudget> {
         let head = text.len().min(MAX_NAME_LENGTH);
-        self.heads = self.heads.checked_sub(head)?;
+        let Some(heads) = self.heads.checked_sub(head) else {
+            self.spent = true;
+            return Err(OutOfBudget);
+        };
+        self.heads = heads;
         self.tails -= text.len() - head;
-        Some(text)
+        Ok(text)
     }
 }
 
@@ -181,20 +190,58 @@ impl Repeats {
     }
 }
 
-/// Whether pefile would have stopped within these exports, at 120 of one address or at 8,192
-/// addresses. It then keeps what it has and never sees the entries after them.
-fn passes_ordinal_limits(ordinal_only: &[ExportSymbol]) -> bool {
+/// How many of these named exports pefile keeps. It stops at 8,192 different ones, and counts
+/// long names that it cuts to the same text as one name.
+fn pefile_keeps<'a>(named: impl Iterator<Item = (&'a [u8], u32)>) -> usize {
     let mut counts = HashMap::new();
-    ordinal_only.iter().any(|symbol| {
-        let count = counts.entry(symbol.address).or_insert(0);
+    named
+        .take_while(|(name, address)| {
+            let count = counts.entry((cut_name(name), *address)).or_insert(0);
+            *count += 1;
+            *count <= MAX_REPEATED_NAMES && counts.len() <= MAX_SYMBOLS
+        })
+        .count()
+}
+
+fn cut_name(name: &[u8]) -> &[u8] {
+    &name[..name.len().min(MAX_NAME_LENGTH)]
+}
+
+/// Whether pefile would have stopped within the exports without a name, at 120 of one address or
+/// at 8,192 addresses. It then keeps what it has and never sees the entries after them.
+fn passes_ordinal_limits(mut addresses: impl Iterator<Item = Option<u32>>) -> bool {
+    let mut counts = HashMap::new();
+    addresses.any(|address| {
+        let count = counts.entry(address).or_insert(0);
         *count += 1;
         *count > MAX_REPEATED_ORDINALS || counts.len() > MAX_SYMBOLS
     })
 }
 
+/// A valid export name as Python's `repr` of its bytes.
+struct NameRepr<'a>(&'a [u8]);
+
+impl Display for NameRepr<'_> {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let quote = match self.0.contains(&b'\'') && !self.0.contains(&b'"') {
+            true => '"',
+            false => '\'',
+        };
+        write!(f, "b{quote}")?;
+        for char in self.0.iter().copied().map(char::from) {
+            if char == quote || char == '\\' {
+                f.write_char('\\')?;
+            }
+            f.write_char(char)?;
+        }
+        f.write_char(quote)
+    }
+}
+
 /// The directory's three tables, as far as they can be read, and the exports found in them.
 struct Walk<'a> {
     pe: &'a Pe,
+    file_offset: i64,
     directory: ExportDirectoryTable,
     /// A function inside the directory is the RVA of a forwarder string.
     forwarders: Range<u64>,
@@ -210,24 +257,48 @@ struct OutOfBudget;
 
 impl<'a> Walk<'a> {
     /// `None` where the directory or one of its tables is outside the file.
-    fn new(pe: &'a Pe, data: &'a [u8], table: DataDirectory) -> Option<Self> {
+    fn new(pe: &'a Pe, data: &'a [u8], table: DataDirectory, warn: &mut Warn) -> Option<Self> {
         let bytes_at = |rva: u32, length: i64| {
             let range = pe.data_range(rva.into(), Some(length))?;
             data.get(range)
         };
-        let header = bytes_at(table.virtual_address, DIRECTORY_SIZE)?;
-        let directory = ExportDirectoryTable::parse(header, 0).ok()?;
+        let mut warn_of_unreadable = || {
+            warn(format_args!(
+                "Error parsing export directory at RVA: {:#x}",
+                table.virtual_address
+            ));
+        };
+        let found = pe
+            .offset_from_rva(table.virtual_address.into())
+            .zip(bytes_at(table.virtual_address, DIRECTORY_SIZE));
+        let Some((file_offset, header)) = found else {
+            warn_of_unreadable();
+            return None;
+        };
+        let Ok(directory) = ExportDirectoryTable::parse(header, 0) else {
+            warn_of_short_structure(&EXPORT_DIRECTORY, file_offset, warn);
+            return None;
+        };
         let name_bytes = 4 * i64::from(directory.number_of_name_pointers);
         let function_bytes = 4 * i64::from(directory.address_table_entries);
         let start = u64::from(table.virtual_address);
-        let functions = bytes_at(directory.export_address_table_rva, function_bytes)?;
+        let tables = (
+            bytes_at(directory.name_pointer_rva, name_bytes),
+            bytes_at(directory.ordinal_table_rva, name_bytes),
+            bytes_at(directory.export_address_table_rva, function_bytes),
+        );
+        let (Some(names), Some(ordinals), Some(functions)) = tables else {
+            warn_of_unreadable();
+            return None;
+        };
         let (entries, _) = functions.as_chunks::<4>();
         let exported = entries.iter().filter(|rva| **rva != [0; 4]).count();
         Some(Self {
             pe,
+            file_offset,
             forwarders: start..start + u64::from(table.size),
-            names: bytes_at(directory.name_pointer_rva, name_bytes)?,
-            ordinals: bytes_at(directory.ordinal_table_rva, name_bytes)?,
+            names,
+            ordinals,
             functions,
             directory,
             strings: Strings::new(pe, data),
@@ -243,8 +314,31 @@ impl<'a> Walk<'a> {
         if !self.is_forwarder(address) {
             return Ok(None);
         }
-        let text = self.strings.forwarder(address);
-        text.map(Some).ok_or(OutOfBudget)
+        self.strings.forwarder(address).map(Some)
+    }
+
+    /// The exports `named` has found, all of which have a name and an address.
+    fn named_so_far(&self) -> impl Iterator<Item = (&[u8], u32)> {
+        let symbols = self.symbols.iter();
+        symbols.filter_map(|symbol| symbol.name.as_deref().zip(symbol.address))
+    }
+
+    /// Whether pefile reads up to where the name table goes wrong, and so warns of it. It does not
+    /// if it has stopped at one of its limits before. `next` is the export `named` is about to add.
+    fn pefile_gets_here(&self, next: Option<(&[u8], u32)>) -> bool {
+        let named = self.named_so_far().chain(next);
+        pefile_keeps(named) == self.symbols.len() + usize::from(next.is_some())
+    }
+
+    /// Whether pefile would have stopped within the functions found without a name, which are the
+    /// symbols from `first` on. Where it stopped within the named exports, it takes the functions
+    /// it did not get to as ones without a name.
+    fn passes_ordinal_limits(&self, first: usize) -> bool {
+        let (named, ordinal_only) = self.symbols.split_at(first);
+        let (kept, rest) = named.split_at(pefile_keeps(self.named_so_far()));
+        let mut kept: HashSet<_> = kept.iter().map(|symbol| symbol.ordinal).collect();
+        let more = rest.iter().filter(|symbol| kept.insert(symbol.ordinal));
+        passes_ordinal_limits(more.chain(ordinal_only).map(|symbol| symbol.address))
     }
 
     fn push(
@@ -265,7 +359,7 @@ impl<'a> Walk<'a> {
 
     /// Adds the exports in the name table, up to the first bad name. Returns which functions
     /// they are, or `None` where pefile drops the whole directory.
-    fn named(&mut self) -> Option<Vec<bool>> {
+    fn named(&mut self, warn: &mut Warn) -> Option<Vec<bool>> {
         let pe = self.pe;
         let mut named = vec![false; self.functions.len() / 4];
         let mut unmapped_names = 0;
@@ -274,6 +368,7 @@ impl<'a> Walk<'a> {
         let functions_rva = i64::from(self.directory.export_address_table_rva);
         let count = pe.export_entries(names_rva, self.directory.number_of_name_pointers);
         let mut repeats = Repeats::new(count);
+        let mut is_damaged = false;
         for i in 0..count {
             let index = usize::from(entry(self.ordinals, i).map(u16::from_le_bytes)?);
             if 4 * index >= self.functions.len() {
@@ -286,25 +381,43 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let Some(name_rva) = dword(self.names, i) else {
+                is_damaged = true;
                 break;
             };
-            let Some(name) = self.strings.name(name_rva) else {
+            let Ok(name) = self.strings.name(name_rva) else {
+                break;
+            };
+            let Some(name) = name else {
+                is_damaged = true;
                 break;
             };
             if !pe.is_mapped(name_rva.into()) {
                 unmapped_names += 1;
                 if unmapped_names == MAX_UNMAPPED_NAMES {
+                    is_damaged = true;
                     break;
                 }
                 continue;
             }
             if repeats.passes_limit(name, address, &self.symbols) {
+                if self.pefile_gets_here(None) {
+                    warn(format_args!(
+                        "Export directory contains more than {MAX_REPEATED_NAMES} repeated \
+                         entries ({}, {address:#x}). Assuming corrupt.",
+                        NameRepr(cut_name(name))
+                    ));
+                }
                 break;
             }
             // pefile reports both entries' file offsets, and fails where one has none.
-            if !pe.is_mapped(ordinals_rva + 2 * i as i64)
-                || !pe.is_mapped(functions_rva + 4 * index as i64)
-            {
+            let entries = [
+                ordinals_rva + 2 * i as i64,
+                functions_rva + 4 * index as i64,
+            ];
+            if let Some(&rva) = entries.iter().find(|&&rva| !pe.is_mapped(rva)) {
+                if self.pefile_gets_here(Some((name, address))) {
+                    warn_of_unmapped_rva("EXPORT", rva, warn);
+                }
                 return None;
             }
             // Read only now: a function whose name is refused is read again by `ordinal_only`.
@@ -314,11 +427,17 @@ impl<'a> Walk<'a> {
             named[index] = true;
             self.push(Some((i, name)), index, Some(address), forwarder);
         }
+        if is_damaged && self.pefile_gets_here(None) {
+            warn(format_args!(
+                "RVA AddressOfNames in the export directory points to an invalid address: \
+                 {names_rva:x}"
+            ));
+        }
         Some(named)
     }
 
     /// Adds the functions `named` leaves out. `None` where pefile drops the whole directory.
-    fn ordinal_only(&mut self, named: &[bool]) -> Option<()> {
+    fn ordinal_only(&mut self, named: &[bool], warn: &mut Warn) -> Option<()> {
         let first = self.symbols.len();
         let mut missing_functions = 0;
         let functions_rva = self.directory.export_address_table_rva;
@@ -334,7 +453,13 @@ impl<'a> Walk<'a> {
             if address.is_none() {
                 missing_functions += 1;
                 if missing_functions == MAX_MISSING_FUNCTIONS {
-                    if !passes_ordinal_limits(&self.symbols[first..]) {
+                    if !self.passes_ordinal_limits(first) {
+                        if !self.strings.spent {
+                            warn(format_args!(
+                                "RVA AddressOfFunctions in the export directory points to an \
+                                 invalid address: {functions_rva:x}"
+                            ));
+                        }
                         return None;
                     }
                     self.symbols.retain(|symbol| symbol.address.is_some());
@@ -352,7 +477,7 @@ impl<'a> Walk<'a> {
 
 impl Pe {
     /// `None` where pefile leaves `DIRECTORY_ENTRY_EXPORT` undefined.
-    pub(crate) fn parse_exports(&self, data: &[u8]) -> Option<ExportDirectory> {
+    pub(crate) fn parse_exports(&self, data: &[u8], warn: &mut Warn) -> Option<ExportDirectory> {
         // pefile looks for the import directory first, and for no other when that is missing.
         let [table, _, ..] = self.headers.optional_header.data_directory[..] else {
             return None;
@@ -360,14 +485,14 @@ impl Pe {
         if table.virtual_address == 0 {
             return None;
         }
-        let mut walk = Walk::new(self, data, table)?;
-        let named = walk.named()?;
-        walk.ordinal_only(&named)?;
+        let mut walk = Walk::new(self, data, table, warn)?;
+        let named = walk.named(warn)?;
+        walk.ordinal_only(&named, warn)?;
         if walk.symbols.is_empty() && walk.directory == ExportDirectoryTable::default() {
             return None;
         }
         Some(ExportDirectory {
-            file_offset: self.offset_from_rva(table.virtual_address.into())?,
+            file_offset: walk.file_offset,
             table: walk.directory,
             symbols: walk.symbols,
         })
