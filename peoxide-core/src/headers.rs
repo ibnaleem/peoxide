@@ -4,10 +4,11 @@
 use goblin::pe::data_directories::SIZEOF_DATA_DIRECTORY;
 use goblin::pe::header::{DOS_MAGIC, PE_MAGIC};
 use goblin::pe::optional_header::MAGIC_64;
-use goblin::pe::section_table::SIZEOF_SECTION_TABLE;
+use goblin::pe::section_table::{IMAGE_SCN_MEM_EXECUTE, IMAGE_SCN_MEM_WRITE, SIZEOF_SECTION_TABLE};
 
 use crate::address::{PAGE_SIZE, SECTOR_MASK, aligned_virtual_address};
 use crate::layout::{self, Layout};
+use crate::warnings::Warn;
 use crate::{DataDirectory, Error, Section};
 
 const DOS_HEADER_SIZE: usize = 64;
@@ -15,6 +16,7 @@ const NT_SIGNATURE_SIZE: usize = 4;
 const FILE_HEADER_SIZE: usize = 20;
 const MAX_DATA_DIRECTORIES: usize = 16;
 const MAX_SECTIONS: usize = 0x800;
+const MAX_SECTION_FAULTS: usize = 3;
 const MAX_VIRTUAL_EXTENT: u32 = 0x1000_0000;
 const MIN_VALID_FILE_ALIGNMENT: u32 = 0x200;
 
@@ -100,6 +102,14 @@ impl OptionalHeader {
             _ => &layout::OPTIONAL_HEADER,
         }
     }
+
+    fn has_odd_file_alignment(&self) -> bool {
+        self.file_alignment >= MIN_VALID_FILE_ALIGNMENT && !self.file_alignment.is_power_of_two()
+    }
+
+    fn has_odd_section_alignment(&self) -> bool {
+        self.section_alignment < PAGE_SIZE && self.section_alignment != self.file_alignment
+    }
 }
 
 impl Headers {
@@ -117,19 +127,13 @@ impl Headers {
 
     /// pefile's `FileAlignment_Warning`: FileAlignment is at least 0x200 and no power of two.
     pub fn file_alignment_warning(&self, data: &[u8]) -> bool {
-        let alignment = self.optional_header.file_alignment;
-        alignment >= MIN_VALID_FILE_ALIGNMENT
-            && !alignment.is_power_of_two()
-            && self.has_section_header(data)
+        self.optional_header.has_odd_file_alignment() && self.has_section_header(data)
     }
 
     /// pefile's `SectionAlignment_Warning`: SectionAlignment is below a page and unlike
     /// FileAlignment.
     pub fn section_alignment_warning(&self, data: &[u8]) -> bool {
-        let header = &self.optional_header;
-        header.section_alignment < PAGE_SIZE
-            && header.section_alignment != header.file_alignment
-            && self.has_section_header(data)
+        self.optional_header.has_odd_section_alignment() && self.has_section_header(data)
     }
 
     /// Whether the section table starts with a header that is not all zeros. pefile checks the
@@ -313,22 +317,57 @@ fn data_directories(data: &[u8], offset: usize, count: u32) -> Vec<DataDirectory
 }
 
 /// The section table in file order, up to the entry pefile stops at or the end of the file.
-pub(crate) fn sections(data: &[u8], headers: &Headers) -> Result<Vec<Section>, Error> {
+/// Only `warn` depends on `is_driver`.
+pub(crate) fn sections(
+    data: &[u8],
+    headers: &Headers,
+    is_driver: bool,
+    warn: &mut Warn,
+) -> Result<Vec<Section>, Error> {
     let table = data
         .get(headers.section_table_offset()..)
         .unwrap_or_default();
-    let count = usize::from(headers.file_header.number_of_sections).min(MAX_SECTIONS);
+    let count = usize::from(headers.file_header.number_of_sections);
     let (entries, truncated) = table.as_chunks::<SIZEOF_SECTION_TABLE>();
-    let sections: Vec<Section> = entries
-        .iter()
-        .take(count)
-        .map(|e| section(e))
-        .take_while(|s| !ends_section_table(s, &headers.optional_header, data.len()))
-        .collect();
-    // pefile refuses a file that ends inside an entry, unless it stopped reading before it.
-    let reached_the_end = sections.len() == entries.len() && entries.len() < count;
-    if reached_the_end && !truncated.is_empty() {
-        return Err(malformed("section header is truncated"));
+    let mut sections = Vec::with_capacity(count.min(MAX_SECTIONS).min(entries.len()));
+    for index in 0..count {
+        if index == MAX_SECTIONS {
+            warn(format_args!("Too many sections {count} (>={MAX_SECTIONS})"));
+            break;
+        }
+        let Some(entry) = entries.get(index) else {
+            if !truncated.is_empty() {
+                return Err(malformed("section header is truncated"));
+            }
+            warn(format_args!(
+                "Invalid section {index}. No data in the file (is this corkami's virtsectblXP?)."
+            ));
+            break;
+        };
+        let section = section(entry);
+        if section == Section::default() {
+            warn(format_args!(
+                "Invalid section {index}. Contents are null-bytes."
+            ));
+            break;
+        }
+        if section_faults(index, &section, &headers.optional_header, data.len(), warn)
+            >= MAX_SECTION_FAULTS
+        {
+            warn(format_args!("Too many warnings parsing section. Aborting."));
+            break;
+        }
+        let writable_code = IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE;
+        if section.characteristics & writable_code == writable_code
+            && !(is_driver && section.name == *b"PAGE\0\0\0\0")
+        {
+            warn(format_args!(
+                "Suspicious flags set for section {index}. \
+                 Both IMAGE_SCN_MEM_WRITE and IMAGE_SCN_MEM_EXECUTE are set. \
+                 This might indicate a packed executable."
+            ));
+        }
+        sections.push(section);
     }
     Ok(sections)
 }
@@ -350,17 +389,62 @@ fn section(entry: &[u8]) -> Section {
     }
 }
 
-/// Whether pefile stops at this entry and leaves it out: it is all zeros, or has three of the
-/// five faults below.
-fn ends_section_table(section: &Section, header: &OptionalHeader, file_size: usize) -> bool {
+/// How many of pefile's five faults the entry has. pefile checks the alignments of the whole file
+/// with the first one.
+fn section_faults(
+    index: usize,
+    section: &Section,
+    header: &OptionalHeader,
+    file_size: usize,
+    warn: &mut Warn,
+) -> usize {
     let file_size = file_size as u64;
     let raw_pointer = section.pointer_to_raw_data;
-    let faults = [
-        u64::from(section.size_of_raw_data) + u64::from(raw_pointer) > file_size,
-        u64::from(raw_pointer & SECTOR_MASK) > file_size,
-        section.virtual_size > MAX_VIRTUAL_EXTENT,
-        aligned_virtual_address(section, header) > MAX_VIRTUAL_EXTENT,
-        header.file_alignment != 0 && !raw_pointer.is_multiple_of(header.file_alignment),
-    ];
-    *section == Section::default() || faults.iter().filter(|&&fault| fault).count() >= 3
+    let mut faults = 0;
+    if u64::from(section.size_of_raw_data) + u64::from(raw_pointer) > file_size {
+        faults += 1;
+        warn(format_args!(
+            "Error parsing section {index}. SizeOfRawData is larger than file."
+        ));
+    }
+    if index == 0 && header.has_odd_file_alignment() {
+        warn(format_args!(
+            "If FileAlignment > 0x200 it should be a power of 2. Value: {:x}",
+            header.file_alignment
+        ));
+    }
+    if u64::from(raw_pointer & SECTOR_MASK) > file_size {
+        faults += 1;
+        warn(format_args!(
+            "Error parsing section {index}. PointerToRawData points beyond the end of the file."
+        ));
+    }
+    if section.virtual_size > MAX_VIRTUAL_EXTENT {
+        faults += 1;
+        warn(format_args!(
+            "Suspicious value found parsing section {index}. \
+             VirtualSize is extremely large > 256MiB."
+        ));
+    }
+    if index == 0 && header.has_odd_section_alignment() {
+        warn(format_args!(
+            "If SectionAlignment(0x{:x}) < 0x1000 it should equal FileAlignment(0x{:x})",
+            header.section_alignment, header.file_alignment
+        ));
+    }
+    if aligned_virtual_address(section, header) > MAX_VIRTUAL_EXTENT {
+        faults += 1;
+        warn(format_args!(
+            "Suspicious value found parsing section {index}. VirtualAddress is beyond 0x10000000."
+        ));
+    }
+    if header.file_alignment != 0 && !raw_pointer.is_multiple_of(header.file_alignment) {
+        faults += 1;
+        warn(format_args!(
+            "Error parsing section {index}. PointerToRawData should normally be a multiple of \
+             FileAlignment, this might imply the file is trying to confuse tools which parse this \
+             incorrectly."
+        ));
+    }
+    faults
 }

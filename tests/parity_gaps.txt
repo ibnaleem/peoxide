@@ -10,7 +10,8 @@
 [open]
 missing * pe.dump_dict()
 missing * pe.dump_info()
-missing * pe.get_warnings()
+# The warnings about the directories. Those about the headers and sections are compared one by one.
+missing * pe.get_warnings()[directories]
 
 # Differences peoxide keeps on purpose, each with its reason.
 [deliberate]

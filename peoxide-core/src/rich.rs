@@ -12,6 +12,14 @@ pub struct RichHeader {
     pub clear_data: Vec<u8>,
 }
 
+impl RichHeader {
+    /// Whether it starts with `DanS` and three zeros. pefile has a second warning, for a footer
+    /// without its checksum, but never reaches it: the checksum is what it finds in the footer.
+    pub(crate) fn is_microsoft(&self) -> bool {
+        self.clear_data.starts_with(b"DanS\0\0\0\0\0\0\0\0\0\0\0\0")
+    }
+}
+
 /// `None` when no `Rich` marker sits between offset 0x80 and the optional header.
 pub(crate) fn parse(data: &[u8], optional_header_offset: usize) -> Option<RichHeader> {
     let search = data.get(RICH_SEARCH_START..optional_header_offset.min(data.len()))?;

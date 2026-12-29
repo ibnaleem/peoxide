@@ -30,6 +30,7 @@ mod rich;
 mod tls;
 pub use tls::TlsDirectory;
 mod version;
+mod warnings;
 pub use address::{SectionLayout, clamp, entropy, uint_at_offset};
 pub use goblin::error::Error;
 pub use goblin::pe::data_directories::DataDirectory;
@@ -133,7 +134,7 @@ pub fn parse(data: &[u8]) -> Result<Pe, Error> {
     let header_size = layout::SECTION_HEADER.fixed_size();
     let mut sections: Vec<_> = (table_offset..)
         .step_by(header_size)
-        .zip(headers::sections(data, &headers)?)
+        .zip(headers::sections(data, &headers, false, &mut |_| {})?)
         .collect();
     // pefile orders sections by VirtualAddress, not by section-table position.
     sections.sort_by_key(|(_, s)| s.virtual_address);
@@ -358,6 +359,7 @@ mod tests {
                 let _ = pe.parse_exceptions(data);
                 let _ = pe.parse_load_config(data);
                 let _ = pe.parse_bound_imports(data);
+                let _ = pe.warnings(data);
             }
         }
     }
