@@ -42,7 +42,7 @@ def export_dll(names, functions, /, size=None, **fields):
         name_table = section.put(struct.pack(f"<{len(names)}I", *rvas))
         ordinals = section.put(struct.pack(f"<{len(names)}H", *(index for _, index in names)))
         values = [0, 0, 0, 0, 1, len(functions), len(names), table, name_table, ordinals]
-        values = dict(zip(FIELDS, values)) | fields
+        values = {**dict(zip(FIELDS, values)), **fields}
         section.data[:40] = struct.pack("<10I", *values.values())
         return {GEN.DIR_EXPORT: (directory, size or 40)}
 

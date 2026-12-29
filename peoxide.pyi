@@ -390,14 +390,35 @@ class _ImportDescData:
     imports: list[_ImportData]
 
 @final
+class _ImageExportDirectory(_Structure):
+    Characteristics: int
+    TimeDateStamp: int
+    MajorVersion: int
+    MinorVersion: int
+    Name: int
+    Base: int
+    NumberOfFunctions: int
+    NumberOfNames: int
+    AddressOfFunctions: int
+    AddressOfNames: int
+    AddressOfNameOrdinals: int
+
+@final
 class _ExportData:
     name: bytes | None
     ordinal: int
     address: int | None
     forwarder: bytes | None
+    # Only on an export with a name.
+    ordinal_offset: int
+    address_offset: int
+    name_offset: int
+    forwarder_offset: int | None
 
 @final
 class _ExportDirData:
+    struct: _ImageExportDirectory | None
+    name: bytes | None
     symbols: list[_ExportData]
 
 @final

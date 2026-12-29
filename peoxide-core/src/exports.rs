@@ -17,8 +17,8 @@ const MAX_NAME_LENGTH: usize = 0x200;
 const MAX_SYMBOLS: usize = 0x2000;
 /// Ordinals are 16-bit, so a valid table has no more functions than this.
 const MAX_ORDINALS: usize = 0x1_0000;
-/// pefile's `MAX_STRING_LENGTH`, which bounds a forwarder.
-const MAX_FORWARDER_LENGTH: usize = 0x10_0000;
+/// pefile's `MAX_STRING_LENGTH`, which bounds a forwarder and the module's name.
+const MAX_STRING_LENGTH: usize = 0x10_0000;
 /// pefile's `max_repeated_symbol`.
 const MAX_REPEATED_ORDINALS: u32 = 120;
 /// pefile takes a table that lists one (name, address) pair more often than this as corrupt.
@@ -28,14 +28,34 @@ const MAX_UNMAPPED_NAMES: u32 = 5;
 /// pefile drops the directory at this many functions past the end of the table's data.
 const MAX_MISSING_FUNCTIONS: u32 = 10;
 
+pub struct ExportDirectory {
+    pub file_offset: i64,
+    pub table: ExportDirectoryTable,
+    /// Named exports in name-table order, then ordinal-only exports.
+    pub symbols: Vec<ExportSymbol>,
+}
+
 pub struct ExportSymbol {
-    pub name: Option<Vec<u8>>,
+    pub name: Option<Box<[u8]>>,
+    /// The symbol's place in the name table, where `Pe::export_offsets` finds the rest. `None`
+    /// for an export by ordinal only.
+    pub name_index: Option<u32>,
     /// OrdinalBase + index, which pefile does not wrap at 2**32.
     pub ordinal: u64,
     /// RVA of the exported code/data, or of the forwarder string. `None` where the directory
     /// counts a few more functions than its table has data for.
     pub address: Option<u32>,
-    pub forwarder: Option<Vec<u8>>,
+    pub forwarder: Option<Box<[u8]>>,
+}
+
+/// Where the parts of a named export are in the file.
+pub struct ExportOffsets {
+    /// Its entry in the ordinal table.
+    pub ordinal: i64,
+    /// Its entry in the function table.
+    pub address: i64,
+    pub name: i64,
+    pub forwarder: Option<i64>,
 }
 
 /// The bytes pefile's `is_valid_function_name(name, relax_allowed_characters=True)` allows:
@@ -98,7 +118,7 @@ impl<'a> Strings<'a> {
 
     /// The forwarder at `rva`, or `None` once the entries have read too much.
     fn forwarder(&mut self, rva: u32) -> Option<&'a [u8]> {
-        self.charge(until_nul(self.window(rva, MAX_FORWARDER_LENGTH)))
+        self.charge(until_nul(self.window(rva, MAX_STRING_LENGTH)))
     }
 
     /// The longest string that may be read at `rva`, with whatever follows it.
@@ -121,7 +141,7 @@ impl<'a> Strings<'a> {
 /// a pair share a counter, so nothing is counted exactly until one passes the limit.
 struct Repeats {
     counters: Vec<u8>,
-    exact: HashMap<(Vec<u8>, u32), u32>,
+    exact: HashMap<(Box<[u8]>, u32), u32>,
 }
 
 impl Repeats {
@@ -155,7 +175,7 @@ impl Repeats {
                 }
             }
         }
-        let count = self.exact.entry((name.to_vec(), address)).or_default();
+        let count = self.exact.entry((name.into(), address)).or_default();
         *count += 1;
         *count > MAX_REPEATED_NAMES
     }
@@ -229,16 +249,17 @@ impl<'a> Walk<'a> {
 
     fn push(
         &mut self,
-        name: Option<&[u8]>,
+        name: Option<(usize, &[u8])>,
         index: usize,
         address: Option<u32>,
         forwarder: Option<&[u8]>,
     ) {
         self.symbols.push(ExportSymbol {
-            name: name.map(<[u8]>::to_vec),
+            name: name.map(|(_, name)| name.into()),
+            name_index: name.map(|(i, _)| i as u32),
             ordinal: u64::from(self.directory.ordinal_base).saturating_add(index as u64),
             address,
-            forwarder: forwarder.map(<[u8]>::to_vec),
+            forwarder: forwarder.map(Into::into),
         });
     }
 
@@ -291,7 +312,7 @@ impl<'a> Walk<'a> {
                 break;
             };
             named[index] = true;
-            self.push(Some(name), index, Some(address), forwarder);
+            self.push(Some((i, name)), index, Some(address), forwarder);
         }
         Some(named)
     }
@@ -330,22 +351,58 @@ impl<'a> Walk<'a> {
 }
 
 impl Pe {
-    /// Named exports in name-table order, then ordinal-only exports. Empty where pefile leaves
-    /// `DIRECTORY_ENTRY_EXPORT` undefined.
-    pub(crate) fn parse_exports(&self, data: &[u8]) -> Vec<ExportSymbol> {
+    /// `None` where pefile leaves `DIRECTORY_ENTRY_EXPORT` undefined.
+    pub(crate) fn parse_exports(&self, data: &[u8]) -> Option<ExportDirectory> {
         // pefile looks for the import directory first, and for no other when that is missing.
         let [table, _, ..] = self.headers.optional_header.data_directory[..] else {
-            return Vec::new();
+            return None;
         };
         if table.virtual_address == 0 {
-            return Vec::new();
+            return None;
         }
-        let walked = Walk::new(self, data, table).and_then(|mut walk| {
-            let named = walk.named()?;
-            walk.ordinal_only(&named)?;
-            Some(walk.symbols)
-        });
-        walked.unwrap_or_default()
+        let mut walk = Walk::new(self, data, table)?;
+        let named = walk.named()?;
+        walk.ordinal_only(&named)?;
+        if walk.symbols.is_empty() && walk.directory == ExportDirectoryTable::default() {
+            return None;
+        }
+        Some(ExportDirectory {
+            file_offset: self.offset_from_rva(table.virtual_address.into())?,
+            table: walk.directory,
+            symbols: walk.symbols,
+        })
+    }
+
+    /// The module's own name, which is not checked: an RVA outside the file reads as empty.
+    pub fn export_module_name<'a>(&self, data: &'a [u8], directory: &ExportDirectory) -> &'a [u8] {
+        let rva = directory.table.name_rva.into();
+        self.string_at_rva(data, rva, MAX_STRING_LENGTH as i64)
+    }
+
+    /// `None` for an export by ordinal only, where pefile leaves the offsets undefined.
+    pub fn export_offsets(
+        &self,
+        data: &[u8],
+        directory: &ExportDirectory,
+        symbol: &ExportSymbol,
+    ) -> Option<ExportOffsets> {
+        let name_index = symbol.name_index?;
+        let table = &directory.table;
+        // The table is read in one piece, as `Walk` reads it: an RVA inside it can be mapped to
+        // another part of the file.
+        let names_size = 4 * i64::from(table.number_of_name_pointers);
+        let names = data.get(self.data_range(table.name_pointer_rva.into(), Some(names_size))?)?;
+        let name_rva = dword(names, name_index as usize)?;
+        let function = symbol.ordinal as i64 - i64::from(table.ordinal_base);
+        let ordinal_rva = i64::from(table.ordinal_table_rva) + 2 * i64::from(name_index);
+        let address_rva = i64::from(table.export_address_table_rva) + 4 * function;
+        let forwarder_rva = symbol.forwarder.as_ref().and(symbol.address);
+        Some(ExportOffsets {
+            ordinal: self.offset_from_rva(ordinal_rva)?,
+            address: self.offset_from_rva(address_rva)?,
+            name: self.offset_from_rva(name_rva.into())?,
+            forwarder: forwarder_rva.and_then(|rva| self.offset_from_rva(rva.into())),
+        })
     }
 
     /// Whether `offset_from_rva(rva)` finds an offset, without searching the sections when any
@@ -377,7 +434,8 @@ mod tests {
     fn reads_an_export_address_table_larger_than_the_file_to_its_section_end() {
         let data = include_bytes!("../../tests/fixtures/huge_export_count.dll");
         let pe = crate::parse(data).unwrap();
-        let exports: Vec<_> = pe.exports.iter().map(|e| (e.ordinal, e.address)).collect();
+        let symbols = pe.exports.unwrap().symbols;
+        let exports: Vec<_> = symbols.iter().map(|e| (e.ordinal, e.address)).collect();
         // pefile reports 18: the two real exports, then the nonzero dwords after the table.
         assert_eq!(exports.len(), 18);
         assert_eq!(exports[..2], [(1, Some(0x1000)), (2, Some(0x1004))]);

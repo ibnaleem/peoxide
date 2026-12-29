@@ -8,12 +8,6 @@
 
 # Gaps still to be closed.
 [open]
-missing * pe.DIRECTORY_ENTRY_EXPORT.name
-missing * pe.DIRECTORY_ENTRY_EXPORT.struct
-missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].address_offset
-missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].forwarder_offset
-missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].name_offset
-missing * pe.DIRECTORY_ENTRY_EXPORT.symbols[].ordinal_offset
 missing * pe.DIRECTORY_ENTRY_RESOURCE.entries[].name.rva_ptr
 missing * pe.FileAlignment_Warning
 missing * pe.FileInfo[][].StringTable[].entries_lengths

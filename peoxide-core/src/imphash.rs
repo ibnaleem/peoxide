@@ -70,6 +70,7 @@ impl Pe {
         let names: Vec<String> = self
             .exports
             .iter()
+            .flat_map(|directory| &directory.symbols)
             .filter_map(|e| e.name.as_deref().map(lower))
             .collect();
         (!names.is_empty()).then(|| names.join(","))

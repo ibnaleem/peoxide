@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use peoxide_core::{ImportDetails, ImportTables, Pe, RelocationFormat, layout};
+use peoxide_core::{ExportOffsets, ImportDetails, ImportTables, Pe, RelocationFormat, layout};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
@@ -236,19 +236,127 @@ impl ImportDescData {
     }
 }
 
-py_class!(ExportData from peoxide_core::ExportSymbol as (py, c) {
-    name: Option<Py<PyBytes>> = c.name.as_deref().map(|n| bytes(py, n)),
-    ordinal: u64 = c.ordinal,
-    address: Option<u32> = c.address,
-    forwarder: Option<Py<PyBytes>> = c.forwarder.as_deref().map(|f| bytes(py, f)),
+py_class!(
+    ImageExportDirectory from peoxide_core::ExportDirectory as (py, c),
+    Structure::new(&layout::EXPORT_DIRECTORY, c.file_offset) => {
+    Characteristics: u32 = c.table.export_flags,
+    TimeDateStamp: u32 = c.table.time_date_stamp,
+    MajorVersion: u16 = c.table.major_version,
+    MinorVersion: u16 = c.table.minor_version,
+    Name: u32 = c.table.name_rva,
+    Base: u32 = c.table.ordinal_base,
+    NumberOfFunctions: u32 = c.table.address_table_entries,
+    NumberOfNames: u32 = c.table.number_of_name_pointers,
+    AddressOfFunctions: u32 = c.table.export_address_table_rva,
+    AddressOfNames: u32 = c.table.name_pointer_rva,
+    AddressOfNameOrdinals: u32 = c.table.ordinal_table_rva,
 });
 
-py_class!(
-    /// Always present; `symbols` is empty when the file exports nothing.
-    ExportDirData from [peoxide_core::ExportSymbol] as (py, c) {
-        symbols: Py<PyList> = list(py, c, ExportData::new)?,
+/// What the exports of a file share. Like `DllTables`, it doesn't hold the `PE` object.
+struct ExportFile {
+    pe: Arc<Pe>,
+    data: Py<PyBytes>,
+}
+
+/// An export holds only what most callers read. Its offsets are worked out from the file on each
+/// access, since a large DLL has thousands of exports.
+#[pyclass(frozen, module = "peoxide")]
+struct ExportData {
+    #[pyo3(get)]
+    name: Py<PyAny>,
+    #[pyo3(get)]
+    ordinal: Py<PyAny>,
+    #[pyo3(get)]
+    address: Py<PyAny>,
+    #[pyo3(get)]
+    forwarder: Py<PyAny>,
+    file: Arc<ExportFile>,
+    /// The symbol's place in the directory's list.
+    index: u32,
+}
+
+impl ExportData {
+    /// AttributeError on an export by ordinal only, as in pefile.
+    fn offsets(&self, py: Python<'_>, attribute: &'static str) -> PyResult<ExportOffsets> {
+        let ExportFile { pe, data } = &*self.file;
+        no_panic(|| {
+            let directory = pe.exports.as_ref()?;
+            let symbol = directory.symbols.get(self.index as usize)?;
+            pe.export_offsets(data.as_bytes(py), directory, symbol)
+        })?
+        .ok_or_else(|| PyAttributeError::new_err(attribute))
     }
-);
+}
+
+#[pymethods]
+impl ExportData {
+    #[getter]
+    fn ordinal_offset(&self, py: Python<'_>) -> PyResult<i64> {
+        Ok(self.offsets(py, "ordinal_offset")?.ordinal)
+    }
+
+    #[getter]
+    fn address_offset(&self, py: Python<'_>) -> PyResult<i64> {
+        Ok(self.offsets(py, "address_offset")?.address)
+    }
+
+    #[getter]
+    fn name_offset(&self, py: Python<'_>) -> PyResult<i64> {
+        Ok(self.offsets(py, "name_offset")?.name)
+    }
+
+    #[getter]
+    fn forwarder_offset(&self, py: Python<'_>) -> PyResult<Option<i64>> {
+        Ok(self.offsets(py, "forwarder_offset")?.forwarder)
+    }
+}
+
+/// Always present. Where pefile leaves it undefined, `symbols` is empty and the rest is `None`.
+#[pyclass(frozen, module = "peoxide")]
+pub(crate) struct ExportDirData {
+    #[pyo3(get, name = "struct")]
+    structure: Option<Py<ImageExportDirectory>>,
+    #[pyo3(get)]
+    name: Option<Py<PyBytes>>,
+    #[pyo3(get)]
+    symbols: Py<PyList>,
+}
+
+impl ExportDirData {
+    pub(crate) fn new(py: Python<'_>, pe: &Arc<Pe>, data: &Py<PyBytes>) -> PyResult<Self> {
+        let Some(directory) = &pe.exports else {
+            return Ok(ExportDirData {
+                structure: None,
+                name: None,
+                symbols: PyList::empty(py).unbind(),
+            });
+        };
+        let file = Arc::new(ExportFile {
+            pe: pe.clone(),
+            data: data.clone_ref(py),
+        });
+        let name = no_panic(|| pe.export_module_name(data.as_bytes(py), directory))?;
+        let mut index = 0;
+        let symbols = list(py, &directory.symbols, |py, symbol| {
+            let text = |t: &Option<Box<[u8]>>| t.as_deref().map(|t| bytes(py, t)).into_py_any(py);
+            let export = ExportData {
+                name: text(&symbol.name)?,
+                ordinal: symbol.ordinal.into_py_any(py)?,
+                address: symbol.address.into_py_any(py)?,
+                forwarder: text(&symbol.forwarder)?,
+                file: file.clone(),
+                index,
+            };
+            index += 1;
+            Ok(export)
+        })?;
+        Ok(ExportDirData {
+            structure: Some(ImageExportDirectory::new(py, directory)?),
+            name: Some(bytes(py, name)),
+            symbols,
+        })
+    }
+}
 
 py_class!(
     DebugDirectory from peoxide_core::DebugDirectory as (py, c),
