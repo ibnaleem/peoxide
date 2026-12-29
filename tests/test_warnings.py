@@ -1,7 +1,9 @@
-"""get_warnings() and show_warnings() for the headers and sections: pefile's texts, in its order."""
+"""get_warnings() and show_warnings(), and the warnings about the headers and sections: pefile's texts,
+in its order."""
 
 import contextlib
 import io
+import struct
 
 import pefile
 import pytest
@@ -10,6 +12,7 @@ from test_headers import (
     DIRECTORIES_32,
     DIRECTORIES_64,
     FIXTURES,
+    NT_HEADERS,
     NUMBER_OF_SECTIONS,
     OPTIONAL_HEADER,
     PE32,
@@ -88,9 +91,10 @@ def without_byte_counts(warnings):
 def assert_same_warnings(data):
     """Compares the whole list, and returns it without the byte frequencies, which most of these
     small files have."""
-    theirs = pefile.PE(data=data)
-    warnings = peoxide.PE(data=data).get_warnings()
-    assert warnings == WALK.header_warnings(theirs, pefile.PE, data)
+    theirs, ours = pefile.PE(data=data), peoxide.PE(data=data)
+    warnings = ours.get_warnings()
+    assert warnings == WALK.covered_warnings(theirs, ours, pefile.PE, data)[0]
+    assert WALK.is_subsequence(warnings, theirs.get_warnings())
     assert {type(warning) for warning in warnings} <= {str}
     return without_byte_counts(warnings)
 
@@ -113,6 +117,17 @@ def many_sections(count, table=2048):
 
 
 SOUND = (0x100, 0x1000, 0x200, 0x400)
+
+
+def without_directories(data):
+    """The same headers and sections, but no imports and so on. Most of the cases below move the
+    sections away from them, and pefile warns about that too."""
+    start = struct.unpack_from("<I", data, 0x3C)[0] + DIRECTORIES_64 - NT_HEADERS
+    if data[start - 112 : start - 110] != b"\x0b\x02":
+        start -= 16
+    end = min(start + 128, len(data))
+    return data[:start] + bytes(max(0, end - start)) + data[end:]
+
 
 CASES = {
     "none": (PE64, []),
@@ -294,12 +309,13 @@ CASES = {
 
 @pytest.mark.parametrize("data, expected", CASES.values(), ids=CASES)
 def test_warnings(data, expected):
-    assert assert_same_warnings(data) == expected
+    assert assert_same_warnings(without_directories(data)) == expected
+    assert_same_warnings(data)
 
 
 @pytest.mark.parametrize("name", WALK.fixture_names())
 def test_fixtures(name):
-    assert assert_same_warnings((FIXTURES / name).read_bytes()) == []
+    assert_same_warnings((FIXTURES / name).read_bytes())
 
 
 DAMAGED = dict(READABLE, **STOPS_EARLY)
