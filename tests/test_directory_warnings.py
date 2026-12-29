@@ -578,6 +578,7 @@ def test_order_across_directories():
         "Error parsing the import directory. Invalid Import data",
         PACKED,
         "RVA AddressOfNames",
+        "Invalid resources directory. Can't read",
         "Error parsing the Delay import directory. Invalid import data",
         'Corrupt header "IMAGE_BOUND_IMPORT_DESCRIPTOR"',
         CANNOT_PARSE_BOUND,
@@ -589,7 +590,7 @@ def test_order_across_directories():
     theirs = without_byte_counts(pefile.PE(data=data).get_warnings())
     places = [theirs.index(warning) for warning in warnings]
     assert places == sorted(places)
-    assert places[3] > places[2] + 1
+    assert places[4] > places[3] + 1
 
 
 def test_a_file_with_few_directories():
@@ -597,7 +598,7 @@ def test_a_file_with_few_directories():
     counts = [
         len(assert_same_warnings(patched(everything(), DIRECTORIES_64 - 4, "I", count))) for count in range(17)
     ]
-    assert counts == [0] * 2 + [3] * 12 + [6] * 3
+    assert counts == [0] * 2 + [3] + [4] * 11 + [7] * 3
 
 
 def test_a_crafted_file_does_not_make_a_huge_list():

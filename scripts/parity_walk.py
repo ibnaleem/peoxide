@@ -172,7 +172,7 @@ def walk_bytes(data):
 # The directories whose warnings peoxide has.
 WARNED_DIRECTORIES = [
     pefile.DIRECTORY_ENTRY[f"IMAGE_DIRECTORY_ENTRY_{name}"]
-    for name in ("IMPORT", "EXPORT", "DELAY_IMPORT", "BOUND_IMPORT")
+    for name in ("IMPORT", "EXPORT", "RESOURCE", "DELAY_IMPORT", "BOUND_IMPORT")
 ]
 # README: peoxide reads on past pefile's limits on exports, so it has no warnings about them.
 EXPORT_LIMIT = re.compile(
@@ -198,15 +198,72 @@ def is_deliberate(warning, ours):
     return len(names) > 1 and warning not in ours.get_warnings()
 
 
+# README: peoxide stops reading version information at a limit on its strings, and where an offset
+# wraps past 4 GiB. VERSION_BUDGET and STRING_OVERHEAD in peoxide-core/src/version.rs.
+VERSION_BUDGET = 16 << 20
+STRING_OVERHEAD = 64
+VERSION_WARNING = re.compile(
+    r"Error parsing the version information, .*|Invalid VS_VERSION_INFO block: .*"
+    r"|Error parsing StringFileInfo/VarFileInfo struct"
+    r'|Corrupt header "(VS_VERSIONINFO|VS_FIXEDFILEINFO|StringFileInfo|StringTable|String|Var)" .*',
+    re.DOTALL,
+)
+
+
+def watch_version_limits(pe):
+    """Makes `pe` note what its version information has that peoxide stops at. The returned function
+    says whether there was any of it."""
+    parse, read_string, align = pe.parse_version_information, pe.get_string_u_at_rva, pe.dword_align
+    left, wrapped = VERSION_BUDGET, False
+
+    def counting_read(*args, **options):
+        nonlocal left
+        string = read_string(*args, **options)
+        left -= len(string) + STRING_OVERHEAD
+        return string
+
+    def watching_align(offset, base):
+        nonlocal wrapped
+        wrapped = wrapped or offset + base + 3 > 0xFFFFFFFF
+        return align(offset, base)
+
+    def parse_version_information(version_struct):
+        # Only here, because pefile reads the names in the resource tree with the same method.
+        pe.get_string_u_at_rva, pe.dword_align = counting_read, watching_align
+        try:
+            parse(version_struct)
+        finally:
+            pe.get_string_u_at_rva, pe.dword_align = read_string, align
+
+    pe.parse_version_information = parse_version_information
+    return lambda: left < 0 or wrapped
+
+
+def without_unread_versions(warnings, ours):
+    """`warnings` without those about version information that `ours`, in the same order, lacks."""
+    rest = list(reversed(ours))
+    kept = []
+    for warning in warnings:
+        if rest and rest[-1] == warning:
+            kept.append(rest.pop())
+        elif not VERSION_WARNING.fullmatch(warning):
+            kept.append(warning)
+    return kept
+
+
 def covered_warnings(theirs, ours, pefile_class, data):
     """Those of `theirs.get_warnings()` that peoxide should have too, and all that pefile has about
     the same parts of the file, both in pefile's order. pefile starts with how often each byte
     occurs, and reads the Rich header after the directories."""
     quick = pefile_class(data=data, fast_load=True)
+    stops_in_versions = watch_version_limits(quick)
     quick.parse_data_directories(directories=WARNED_DIRECTORIES)
     quick.parse_rich_header()
     known = [w for w in theirs.get_warnings() if w.startswith("Byte 0x")] + quick.get_warnings()
-    return [w for w in known if not is_deliberate(w, ours)], known
+    expected = [w for w in known if not is_deliberate(w, ours)]
+    if stops_in_versions():
+        expected = without_unread_versions(expected, ours.get_warnings())
+    return expected, known
 
 
 def is_subsequence(items, whole):

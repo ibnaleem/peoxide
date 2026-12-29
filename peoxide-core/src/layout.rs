@@ -268,6 +268,7 @@ pub static VERSION_INFO: Layout = version_block!("VS_VERSIONINFO");
 pub static STRING_FILE_INFO: Layout = version_block!("StringFileInfo");
 pub static VAR_FILE_INFO: Layout = version_block!("VarFileInfo");
 pub static STRING_TABLE: Layout = version_block!("StringTable");
+pub static STRING: Layout = version_block!("String");
 pub static VAR: Layout = version_block!("Var");
 
 pub static FIXED_FILE_INFO: Layout = layout!("VS_FIXEDFILEINFO";

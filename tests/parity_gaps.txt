@@ -11,7 +11,7 @@
 missing * pe.dump_dict()
 missing * pe.dump_info()
 # The warnings about the other directories. Those about the headers, the sections, imports, exports,
-# delay imports and bound imports are compared one by one.
+# resources, delay imports and bound imports are compared one by one.
 missing * pe.get_warnings()[directories]
 
 # Differences peoxide keeps on purpose, each with its reason.
