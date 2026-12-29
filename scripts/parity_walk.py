@@ -31,7 +31,6 @@ SCALARS = (int, float, str, bytes, bytearray, type(None))
 DIRECTORIES = [name.replace("IMAGE_", "", 1) for name in pefile.DIRECTORY_ENTRY if isinstance(name, str)]
 STRUCTURE_METHODS = ["sizeof", "get_file_offset", "all_zeroes", "dump", "dump_dict", "__str__"]
 PE_METHODS = [
-    "get_warnings",
     "get_imphash",
     "get_exphash",
     "get_rich_header_hash",
@@ -168,6 +167,23 @@ def walk_bytes(data):
     return walk_parsed(parse(pefile.PE, data), parse(peoxide.PE, data), pefile.PE, data)
 
 
+def header_warnings(theirs, pefile_class, data):
+    """Those of `theirs.get_warnings()` that are about the headers and sections, in pefile's order.
+    pefile starts with how often each byte occurs, and reads the Rich header after everything."""
+    quick = pefile_class(data=data, fast_load=True)
+    quick.parse_rich_header()
+    return [w for w in theirs.get_warnings() if w.startswith("Byte 0x")] + quick.get_warnings()
+
+
+def compare_warnings(walk, theirs, ours, pefile_class, data):
+    """peoxide has no warnings about the directories yet. All of those make one gap."""
+    known = header_warnings(theirs, pefile_class, data)
+    walk.compare(known, call(ours, "get_warnings"), "pe.get_warnings()")
+    others = list((Counter(theirs.get_warnings()) - Counter(known)).elements())
+    if others:
+        walk.gap("missing", "pe.get_warnings()[directories]", others, MISSING)
+
+
 def walk_parsed(theirs, ours, pefile_class, data):
     """The walk over what `pefile_class`, pefile's PE or a subclass, and peoxide made of `data`."""
     walk = Walk()
@@ -183,6 +199,7 @@ def walk_parsed(theirs, ours, pefile_class, data):
     for name in DIRECTORIES:
         if read(theirs, name) is MISSING:
             walk.compare(MISSING, read(ours, name), f"pe.{name}")
+    compare_warnings(walk, theirs, ours, pefile_class, data)
     for name in PE_METHODS:
         source = theirs
         if name == "generate_checksum":
