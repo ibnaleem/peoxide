@@ -188,7 +188,7 @@ peoxide reports what is in the file. pefile adds a few conveniences and safety l
 the two disagree in these cases:
 
 - **Ordinal imports from OLEAUT32, WS2_32 and WSOCK32.** pefile looks up a name from its built-in table. peoxide leaves `name` as `None`, because the file contains only the ordinal.
-- **Very large export tables.** pefile stops after 8192 named exports, after 8192 ordinal-only ones, or after 120 ordinal-only ones that share one address, and treats the rest as corrupt. Some real DLLs, such as `mfc100.dll`, export more than that, and peoxide returns all of them.
+- **Very large export tables.** pefile stops after 8192 named exports, after 8192 ordinal-only ones, or after 120 ordinal-only ones that share one address, and treats the rest as corrupt. Some real DLLs, such as `mfc100.dll`, export more than that, and peoxide returns all of them. So `PE()` does not take pefile's `max_symbol_exports` and `max_repeated_symbol` arguments, and a PE object lacks the attributes of those names, which would report limits that peoxide does not have.
 - **Very long export names.** pefile truncates names longer than `MAX_SYMBOL_NAME_LENGTH`. peoxide returns the full name, and so does not count long names that differ only past that length as repeats.
 - **`get_exphash()` on those two kinds of file.** It hashes the full export list, so it differs from pefile's wherever pefile capped the table or truncated a name.
 - **Export entries that share long strings.** In a crafted file, thousands of names or forwarders can point into one long string, which pefile copies for each. peoxide limits the bytes it copies in all, then cuts strings at 512 bytes, and then stops. No valid file reaches the limit.

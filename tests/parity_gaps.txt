@@ -11,11 +11,14 @@
 missing * pe.dump_dict()
 missing * pe.dump_info()
 missing * pe.get_warnings()
-missing * pe.max_repeated_symbol
-missing * pe.max_symbol_exports
 
 # Differences peoxide keeps on purpose, each with its reason.
 [deliberate]
+# pefile's limits on export tables, which its constructor takes as arguments. peoxide has neither
+# limit and returns every export, so an attribute would report one that does not apply.
+missing * pe.max_repeated_symbol
+missing * pe.max_symbol_exports
+
 # Bound import names that overlap in the file are copied up to the file's size in all, so a
 # small file cannot ask for gigabytes (peoxide-core/src/bound.rs).
 length crafted/bound_shared_names.dll pe.DIRECTORY_ENTRY_BOUND_IMPORT 1x pefile 8000 peoxide 258
