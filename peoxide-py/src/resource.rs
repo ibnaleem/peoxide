@@ -43,6 +43,8 @@ py_class!(
 #[pyclass(frozen, get_all, module = "peoxide")]
 struct ResourceName {
     string: Option<Py<PyBytes>>,
+    /// The RVA of the name's length, which comes before its characters.
+    rva_ptr: i64,
 }
 
 #[pymethods]
@@ -206,7 +208,8 @@ impl ResourceDirEntryData {
             .as_ref()
             .map(|s| {
                 let string = s.as_deref().map(|s| bytes(py, s));
-                Py::new(py, ResourceName { string })
+                let rva_ptr = place.base + i64::from(e.name_field & 0x7FFF_FFFF);
+                Py::new(py, ResourceName { string, rva_ptr })
             })
             .transpose()?;
         Ok(ResourceDirEntryData {

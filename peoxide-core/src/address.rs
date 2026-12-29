@@ -10,7 +10,7 @@ use std::ops::Range;
 use crate::{Headers, OptionalHeader, Pe, Section};
 
 pub(crate) const SECTOR_MASK: u32 = !0x1FF;
-const PAGE_SIZE: u32 = 0x1000;
+pub(crate) const PAGE_SIZE: u32 = 0x1000;
 const SECTION_HEADER_SIZE: i64 = 40;
 const NT_SIGNATURE_AND_FILE_HEADER_SIZE: i64 = 4 + 20;
 /// The certificate table's "RVA" is a file offset, so pefile leaves it out of the overlay.

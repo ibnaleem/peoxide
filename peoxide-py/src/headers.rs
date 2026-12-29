@@ -31,9 +31,11 @@ py_class!(
 });
 
 py_class!(
-    NtHeaders from peoxide_core::Headers as (py, c),
-    Structure::new(&layout::NT_HEADERS, c.dos_header.e_lfanew.into()) => {
-    Signature: u32 = c.signature,
+    NtHeaders from (&peoxide_core::Headers, &Py<FileHeader>, &Py<OptionalHeader>) as (py, c),
+    Structure::new(&layout::NT_HEADERS, c.0.dos_header.e_lfanew.into()) => {
+    Signature: u32 = c.0.signature,
+    FILE_HEADER: Py<FileHeader> = c.1.clone_ref(py),
+    OPTIONAL_HEADER: Py<OptionalHeader> = c.2.clone_ref(py),
 });
 
 py_class!(

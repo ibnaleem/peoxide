@@ -2,7 +2,7 @@ use peoxide_core::{DynamicRelocationKind, LoadConfig, layout};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::PyList;
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 use crate::directories::BaseRelocationData;
 use crate::list;
@@ -64,6 +64,45 @@ py_class!(BddDynamicRelocationData from peoxide_core::BddRelocation as (py, c) {
     r#struct: Py<BddDynamicRelocation> = BddDynamicRelocation::new(py, c)?,
 });
 
+/// The symbols whose entries have bit fields, in pefile's notation: the bits' integer type, their
+/// number and their name.
+const BIT_FIELD_FORMATS: [(u32, &layout::Layout, &[&str]); 3] = [
+    (
+        3,
+        &layout::IMPORT_CONTROL_TRANSFER,
+        &[
+            "I:12,PageRelativeOffset",
+            "I:1,IndirectCall",
+            "I:19,IATIndex",
+        ],
+    ),
+    (
+        4,
+        &layout::INDIR_CONTROL_TRANSFER,
+        &[
+            "H:12,PageRelativeOffset",
+            "H:1,IndirectCall",
+            "H:1,RexWPrefix",
+            "H:1,CfgCheck",
+            "H:1,Reserved",
+        ],
+    ),
+    (
+        5,
+        &layout::SWITCHTABLE_BRANCH,
+        &["H:12,PageRelativeOffset", "H:4,RegisterNumber"],
+    ),
+];
+
+/// pefile's `dynamic_relocation_format_by_symbol`.
+pub(crate) fn format_by_symbol(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let formats = PyDict::new(py);
+    for (symbol, layout, fields) in BIT_FIELD_FORMATS {
+        formats.set_item(symbol, (layout.name, PyTuple::new(py, fields)?))?;
+    }
+    Ok(formats)
+}
+
 fn dynamic_relocation(py: Python<'_>, d: &peoxide_core::DynamicRelocation) -> PyResult<Py<PyAny>> {
     let r#struct = DynamicRelocation::new(py, d)?.into_any();
     let symbol = d.symbol.into_py_any(py)?;
@@ -122,7 +161,7 @@ impl LoadConfigData {
     /// `None` when the structure is too short to point at dynamic relocations, or they
     /// can't be read.
     #[getter]
-    fn dynamic_relocations(&self, py: Python<'_>) -> PyResult<Option<Py<PyList>>> {
+    pub(crate) fn dynamic_relocations(&self, py: Python<'_>) -> PyResult<Option<Py<PyList>>> {
         self.dynamic_relocations
             .get_or_try_init(py, || {
                 self.load_config

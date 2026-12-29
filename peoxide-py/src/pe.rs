@@ -7,7 +7,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use crate::constants::{DLL_CHARACTERISTICS_FLAGS, IMAGE_FILE_FLAGS, SECTION_FLAGS};
 use crate::data::{bytes_from_data, extract_packable, saturating_i64, slice, uint_from_data};
@@ -18,11 +18,11 @@ use crate::directories::{
 use crate::exception::exception_entries;
 use crate::flags::with_flags;
 use crate::headers::{DosHeader, FileHeader, NtHeaders, OptionalHeader};
-use crate::load_config::LoadConfigData;
+use crate::load_config::{LoadConfigData, format_by_symbol};
 use crate::resource::ResourceDirData;
 use crate::section::Section;
 use crate::version::VersionLists;
-use crate::{PEFormatError, SaturatingI64, hexdigest, list, missing, no_panic};
+use crate::{PEFormatError, SaturatingI64, bytes, hexdigest, list, missing, no_panic};
 
 /// The file's contents, read into the `bytes` object itself so the file is held only once.
 fn read_file<'py>(py: Python<'py>, path: &std::path::Path) -> PyResult<Bound<'py, PyBytes>> {
@@ -91,6 +91,7 @@ pub(crate) struct PE {
     resources: PyOnceLock<Option<Py<ResourceDirData>>>,
     load_config: PyOnceLock<Option<Py<LoadConfigData>>>,
     version: VersionLists,
+    header: PyOnceLock<Py<PyBytes>>,
     /// Shared with the imports and exports, which read their details from the file when asked.
     pe: Arc<peoxide_core::Pe>,
     data: Py<PyBytes>,
@@ -145,22 +146,24 @@ impl PE {
             })?
             .map_err(|e| PEFormatError::new_err(e.to_string()))?;
         let h = &pe.headers;
+        let file_header = with_flags(
+            py,
+            FileHeader::new(py, h)?,
+            IMAGE_FILE_FLAGS,
+            h.file_header.characteristics.into(),
+        )?;
+        let optional_header = with_flags(
+            py,
+            OptionalHeader::new(py, h)?,
+            DLL_CHARACTERISTICS_FLAGS,
+            h.optional_header.dll_characteristics.into(),
+        )?;
 
         Ok(PE {
             DOS_HEADER: DosHeader::new(py, &h.dos_header)?,
-            NT_HEADERS: NtHeaders::new(py, h)?,
-            FILE_HEADER: with_flags(
-                py,
-                FileHeader::new(py, h)?,
-                IMAGE_FILE_FLAGS,
-                h.file_header.characteristics.into(),
-            )?,
-            OPTIONAL_HEADER: with_flags(
-                py,
-                OptionalHeader::new(py, h)?,
-                DLL_CHARACTERISTICS_FLAGS,
-                h.optional_header.dll_characteristics.into(),
-            )?,
+            NT_HEADERS: NtHeaders::new(py, &(h, &file_header, &optional_header))?,
+            FILE_HEADER: file_header,
+            OPTIONAL_HEADER: optional_header,
             sections: PyList::new(
                 py,
                 pe.sections
@@ -194,6 +197,7 @@ impl PE {
             resources: PyOnceLock::new(),
             load_config: PyOnceLock::new(),
             version: VersionLists::new(py, &pe.version)?,
+            header: PyOnceLock::new(),
             pe: Arc::new(pe),
             data: data.unbind(),
         })
@@ -450,6 +454,33 @@ impl PE {
         self.data.clone_ref(py)
     }
 
+    /// The file up to the lowest section data, or up to the end of the section table where that
+    /// is later or no section has data.
+    #[getter]
+    fn header(&self, py: Python<'_>) -> Py<PyBytes> {
+        self.header
+            .get_or_init(py, || {
+                let file = self.data.as_bytes(py);
+                let range = peoxide_core::clamp((0, self.pe.header_size), file.len());
+                bytes(py, &file[range])
+            })
+            .clone_ref(py)
+    }
+
+    /// True when `OPTIONAL_HEADER.FileAlignment` is 0x200 or more and not a power of two.
+    #[getter]
+    fn FileAlignment_Warning(&self, py: Python<'_>) -> bool {
+        let file = self.data.as_bytes(py);
+        self.pe.headers.file_alignment_warning(file)
+    }
+
+    /// True when `OPTIONAL_HEADER.SectionAlignment` is below 0x1000 and not FileAlignment.
+    #[getter]
+    fn SectionAlignment_Warning(&self, py: Python<'_>) -> bool {
+        let file = self.data.as_bytes(py);
+        self.pe.headers.section_alignment_warning(file)
+    }
+
     /// The little-endian 16-bit value at an RVA, or `None` when it can't be read
     /// or the RVA is negative.
     fn get_word_at_rva(&self, rva: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
@@ -622,6 +653,26 @@ impl PE {
     /// Reads the cached `DIRECTORY_ENTRY_BASERELOC`, so only the first call parses.
     fn has_relocs(&self, py: Python<'_>) -> PyResult<bool> {
         Ok(!self.DIRECTORY_ENTRY_BASERELOC(py)?.bind(py).is_empty())
+    }
+
+    /// True when the load config lists at least one readable dynamic relocation.
+    /// Reads the cached `DIRECTORY_ENTRY_LOAD_CONFIG`, so only the first call parses.
+    fn has_dynamic_relocs(&self, py: Python<'_>) -> PyResult<bool> {
+        let Some(load_config) = self.DIRECTORY_ENTRY_LOAD_CONFIG(py)? else {
+            return Ok(false);
+        };
+        let relocations = load_config.get().dynamic_relocations(py)?;
+        Ok(relocations.is_some_and(|list| !list.bind(py).is_empty()))
+    }
+
+    /// The structure of a dynamic relocation's entries, for each symbol where it has bit fields.
+    /// A new dict each time, so changing it changes nothing here.
+    #[getter]
+    fn dynamic_relocation_format_by_symbol<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        format_by_symbol(py)
     }
 
     /// Every string in the RT_STRING tables, in resource-tree order.

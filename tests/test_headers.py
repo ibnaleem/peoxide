@@ -21,7 +21,7 @@ def _load_walk():
 
 
 WALK = _load_walk()
-KNOWN_GAPS = WALK.listed_lines(WALK.GAP_LIST.read_text(encoding="ascii"))["open"]
+KNOWN_GAPS = set().union(*WALK.listed_lines(WALK.GAP_LIST.read_text(encoding="ascii")).values())
 
 PE64 = (FIXTURES / "sample64.dll").read_bytes()
 PE32 = (FIXTURES / "sample32.exe").read_bytes()

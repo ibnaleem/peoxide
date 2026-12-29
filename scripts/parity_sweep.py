@@ -182,6 +182,9 @@ def details(pe, rvas, offsets, reference):
         "version info": version_info(pe),
         "pe type": pe.PE_TYPE,
         "has relocs": pe.has_relocs(),
+        "has dynamic relocs": pe.has_dynamic_relocs(),
+        "header": hashlib.sha256(pe.header).hexdigest(),
+        "alignment warnings": (pe.FileAlignment_Warning, pe.SectionAlignment_Warning),
         "resource strings": pe.get_resources_strings(),
         "memory mapped image": hashlib.sha256(pe.get_memory_mapped_image()).hexdigest(),
         "utf-16 strings": [outcome(pe.get_string_u_at_rva, rva, 64) for rva in rvas],
@@ -259,7 +262,7 @@ def resource_tree(directory):
             (
                 e.struct.Name,
                 e.struct.OffsetToData,
-                e.name and e.name.string,
+                e.name and (e.name.string, e.name.rva_ptr),
                 e.id,
                 resource_tree(e.directory)
                 if hasattr(e, "directory")
@@ -286,11 +289,14 @@ def version_info(pe):
     def each(obj, attr, convert):
         return [convert(item) for item in getattr(obj, attr)] if hasattr(obj, attr) else None
 
+    def strings(t):
+        return [list(d.items()) for d in (t.entries, t.entries_offsets, t.entries_lengths)]
+
     def block(b):
         return (
             fields(b, VERSION_HEADER_FIELDS),
             b.Key,
-            each(b, "StringTable", lambda t: (fields(t, VERSION_HEADER_FIELDS), t.LangID, list(t.entries.items()))),
+            each(b, "StringTable", lambda t: (fields(t, VERSION_HEADER_FIELDS), t.LangID, strings(t))),
             each(b, "Var", lambda v: (fields(v, VERSION_HEADER_FIELDS), getattr(v, "entry", None))),
         )
 

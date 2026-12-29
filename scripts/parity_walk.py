@@ -40,6 +40,8 @@ PE_METHODS = [
     "is_exe",
     "is_dll",
     "is_driver",
+    "has_relocs",
+    "has_dynamic_relocs",
     "dump_dict",
     "dump_info",
     "get_resources_strings",
