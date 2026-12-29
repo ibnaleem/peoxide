@@ -7,7 +7,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBytes, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 
 use crate::constants::{DLL_CHARACTERISTICS_FLAGS, IMAGE_FILE_FLAGS, SECTION_FLAGS};
 use crate::data::{bytes_from_data, extract_packable, saturating_i64, slice, uint_from_data};
@@ -18,7 +18,7 @@ use crate::directories::{
 use crate::exception::exception_entries;
 use crate::flags::with_flags;
 use crate::headers::{DosHeader, FileHeader, NtHeaders, OptionalHeader};
-use crate::load_config::LoadConfigData;
+use crate::load_config::{LoadConfigData, format_by_symbol};
 use crate::resource::ResourceDirData;
 use crate::section::Section;
 use crate::version::VersionLists;
@@ -653,6 +653,26 @@ impl PE {
     /// Reads the cached `DIRECTORY_ENTRY_BASERELOC`, so only the first call parses.
     fn has_relocs(&self, py: Python<'_>) -> PyResult<bool> {
         Ok(!self.DIRECTORY_ENTRY_BASERELOC(py)?.bind(py).is_empty())
+    }
+
+    /// True when the load config lists at least one readable dynamic relocation.
+    /// Reads the cached `DIRECTORY_ENTRY_LOAD_CONFIG`, so only the first call parses.
+    fn has_dynamic_relocs(&self, py: Python<'_>) -> PyResult<bool> {
+        let Some(load_config) = self.DIRECTORY_ENTRY_LOAD_CONFIG(py)? else {
+            return Ok(false);
+        };
+        let relocations = load_config.get().dynamic_relocations(py)?;
+        Ok(relocations.is_some_and(|list| !list.bind(py).is_empty()))
+    }
+
+    /// The structure of a dynamic relocation's entries, for each symbol where it has bit fields.
+    /// A new dict each time, so changing it changes nothing here.
+    #[getter]
+    fn dynamic_relocation_format_by_symbol<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        format_by_symbol(py)
     }
 
     /// Every string in the RT_STRING tables, in resource-tree order.

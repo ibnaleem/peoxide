@@ -103,6 +103,7 @@ pefile code runs unchanged. They have no effect.
 | `PE_TYPE` | `0x10b` for PE32 or `0x20b` for PE32+, and `None` when `OPTIONAL_HEADER.Magic` is anything else. |
 | `header` | The file's first bytes, up to where the first section's data starts, or to the end of the section table when that is later. |
 | `FileAlignment_Warning`, `SectionAlignment_Warning` | `True` when `FileAlignment` is 0x200 or more and not a power of two, and when `SectionAlignment` is below 0x1000 and differs from `FileAlignment`. As in pefile, both are `False` in a file without a section header. |
+| `dynamic_relocation_format_by_symbol` | The bit fields of a dynamic relocation's entries for symbols 3, 4 and 5, as a dict from symbol to pefile's description of the structure. Reading it gives a new dict, so changing one has no effect. |
 | `__data__` | The whole file as `bytes`. |
 
 Flags read as booleans, as in pefile. `FILE_HEADER.IMAGE_FILE_DLL`,
@@ -134,6 +135,7 @@ the signatures and magic numbers (`peoxide.IMAGE_NT_SIGNATURE`), the `UWOP_*` un
 | `get_physical_by_rva(rva)` | Like `get_offset_from_rva`, but `None` instead of an exception. |
 | `get_memory_mapped_image(max_virtual_address=0x10000000, ImageBase=None)` | The headers and sections laid out at their RVAs, with zeros between them. peoxide does not apply relocations, so an `ImageBase` other than the file's own raises `NotImplementedError`. |
 | `has_relocs()` | `True` when `DIRECTORY_ENTRY_BASERELOC` is not empty. |
+| `has_dynamic_relocs()` | `True` when the load config's `dynamic_relocations` is a list with at least one item. |
 | `get_resources_strings()` | A list of every string in the RT_STRING tables. |
 | `generate_checksum()`, `verify_checksum()` | The checksum the file should have, and whether `OPTIONAL_HEADER.CheckSum` holds it. |
 | `normalize_import_va(va)` | The RVA of a virtual address inside the image. Any other value comes back unchanged. |

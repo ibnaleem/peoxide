@@ -25,6 +25,7 @@ peoxide has not been released yet. Everything below is on `main`.
 - Debug: `DIRECTORY_ENTRY_DEBUG` with CodeView, MISC and EX DLL characteristics entries.
 - Rich header: `RICH_HEADER` and `get_rich_header_hash`.
 - Relocations: `DIRECTORY_ENTRY_BASERELOC`.
+- Dynamic relocations: `has_dynamic_relocs()` and `dynamic_relocation_format_by_symbol`.
 - Resources: `DIRECTORY_ENTRY_RESOURCE`, built on first access, with `rva_ptr` on an entry's name.
 - Strings: RT_STRING tables in the resource directory.
 - Version info: RT_VERSION decoded into `VS_VERSIONINFO`, `VS_FIXEDFILEINFO` and `FileInfo`, with `entries_offsets` and `entries_lengths` on each string table.

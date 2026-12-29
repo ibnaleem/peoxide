@@ -10,7 +10,6 @@
 [open]
 missing * pe.dump_dict()
 missing * pe.dump_info()
-missing * pe.dynamic_relocation_format_by_symbol
 missing * pe.get_warnings()
 missing * pe.max_repeated_symbol
 missing * pe.max_symbol_exports
