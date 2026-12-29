@@ -1,5 +1,6 @@
 use peoxide_core::layout::SECTION_HEADER;
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::PyZeroDivisionError;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes};
 
@@ -155,7 +156,8 @@ impl Section {
 
     /// Shannon entropy of any data, in bits per byte.
     fn entropy_H(&self, data: &Bound<'_, PyAny>) -> PyResult<f64> {
-        if let Ok(bytes) = data.cast::<PyBytes>() {
+        // A subclass can have its own length and truth value, which pefile follows.
+        if let Ok(bytes) = data.cast_exact::<PyBytes>() {
             let bytes = bytes.as_bytes();
             return no_panic(|| peoxide_core::entropy(bytes, bytes.len()));
         }
@@ -165,6 +167,9 @@ impl Section {
         // Before the copy, because `bytearray(n)` would allocate n bytes for an integer.
         let length = data.len()?;
         let bytes = PyByteArray::from(data)?.to_vec();
+        if length == 0 && !bytes.is_empty() {
+            return Err(PyZeroDivisionError::new_err("float division by zero"));
+        }
         no_panic(|| peoxide_core::entropy(&bytes, length))
     }
 

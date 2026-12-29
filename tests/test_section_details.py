@@ -201,6 +201,22 @@ def test_entropy_refuses(data):
         ours.entropy_H(data)
 
 
+def lying(base, length=None, truth=None):
+    """A subclass of `base` with its own `len()` or truth value."""
+    own = {"__len__": lambda self: length, "__bool__": lambda self: truth}
+    return type("Lying", (base,), {k: f for k, f in own.items() if f(None) is not None})
+
+
+@pytest.mark.parametrize("base", [bytes, bytearray])
+def test_entropy_follows_a_subclass(base):
+    theirs, ours = pefile.PE(data=PE64).sections[0], peoxide.PE(data=PE64).sections[0]
+    for data in (lying(base, length=2)(b"aaab"), lying(base, truth=False)(b"ab")):
+        assert ours.entropy_H(data) == theirs.entropy_H(data)
+    for section in (theirs, ours):
+        with pytest.raises(ZeroDivisionError):
+            section.entropy_H(lying(base, length=0, truth=True)(b"aab"))
+
+
 @pytest.mark.parametrize("data", [-1, 2**40, 2**100])
 def test_entropy_of_a_number_takes_no_memory(data):
     """README: pefile first makes a bytearray of that many zeros."""
